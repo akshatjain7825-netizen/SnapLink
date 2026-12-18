@@ -1,0 +1,37 @@
+# Python & Virtual Environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Build & Packaging Outputs
+build/
+dist/
+
+# Secrets, Certificates, Databases, Logs & Received Media
+*.pem
+*.key
+*.crt
+*.p12
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+logs/
+certs/
+received_photos/
+.env
+.env.*
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

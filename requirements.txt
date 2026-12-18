@@ -1,0 +1,20 @@
+# Milestone 1: Communication Proof of Concept
+fastapi>=0.115.0,<1.0.0
+uvicorn>=0.30.0,<1.0.0
+psutil>=6.0.0,<8.0.0
+
+# Milestone 2: Image Receiving Pipeline
+python-multipart>=0.0.12,<1.0.0
+Pillow>=11.0.0,<13.0.0
+pywin32>=308; sys_platform == "win32"
+
+# Milestone 3: Windows Desktop Application
+PySide6>=6.8.0,<7.0.0
+
+# Milestone 4: Secure Device Pairing & Local HTTPS
+cryptography>=43.0.0,<48.0.0
+qrcode>=8.0,<9.0
+
+# Testing
+pytest>=8.0.0,<10.0.0
+httpx>=0.27.0,<1.0.0

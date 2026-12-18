@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>SnapLink — Receiver Test Client</title>
+  <link rel="stylesheet" href="/css/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <h1>SnapLink</h1>
+          <p class="subtitle">Milestone 2 · Image Pipeline Test</p>
+        </div>
+      </div>
+      <span id="status-pill" class="pill pill-checking" role="status" aria-live="polite">Checking...</span>
+    </header>
+
+    <section class="card" aria-labelledby="health-heading">
+      <div class="card-header">
+        <h2 id="health-heading">Receiver Health</h2>
+        <button id="health-btn" type="button" class="btn btn-secondary">Ping Health</button>
+      </div>
+      <dl class="metrics-grid">
+        <div class="metric">
+          <dt>Origin</dt>
+          <dd id="origin-value" class="mono">—</dd>
+        </div>
+        <div class="metric">
+          <dt>Health RTT</dt>
+          <dd id="health-rtt" class="mono">—</dd>
+        </div>
+        <div class="metric">
+          <dt>Protocol</dt>
+          <dd id="protocol-version" class="mono">—</dd>
+        </div>
+        <div class="metric">
+          <dt>Uptime</dt>
+          <dd id="server-uptime" class="mono">—</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="card" aria-labelledby="photo-heading">
+      <h2 id="photo-heading">Binary Photo Upload (Save + Clipboard)</h2>
+      <div class="stack">
+        <label class="btn btn-secondary file-trigger" for="photo-input">
+          <span id="photo-label">Capture or Select Photo</span>
+          <input id="photo-input" type="file" accept="image/*" capture="environment" class="sr-only">
+        </label>
+        <p id="photo-meta" class="meta-note hidden"></p>
+        <button id="upload-btn" type="button" class="btn btn-primary" disabled>Send Photo to Windows Clipboard</button>
+      </div>
+
+      <div id="photo-error" class="banner banner-error hidden" role="alert"></div>
+
+      <div id="photo-ack" class="ack-panel hidden" aria-live="polite">
+        <div class="ack-header">
+          <span id="photo-ack-title" class="ack-title">Saved &amp; Copied</span>
+          <span id="photo-ack-rtt" class="ack-badge mono">—</span>
+        </div>
+        <dl class="ack-details">
+          <div><dt>Transfer ID</dt><dd id="photo-ack-id" class="mono">—</dd></div>
+          <div><dt>Saved Filename</dt><dd id="photo-ack-file" class="mono">—</dd></div>
+          <div><dt>Dimensions</dt><dd id="photo-ack-dims" class="mono">—</dd></div>
+          <div><dt>Save / Clipboard</dt><dd id="photo-ack-stages" class="mono">—</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="message-heading">
+      <h2 id="message-heading">Test Message &amp; Latency</h2>
+      <form id="message-form" class="stack" novalidate>
+        <label class="field">
+          <span>Device Label (optional)</span>
+          <input id="client-id-input" type="text" maxlength="64" placeholder="e.g. Pixel-8-WiFi" autocomplete="off">
+        </label>
+        <label class="field">
+          <span>Test Message</span>
+          <input id="message-input" type="text" maxlength="4096" value="Hello from Android" required autocomplete="off">
+        </label>
+        <button id="send-btn" type="submit" class="btn btn-secondary">Send Test Message</button>
+      </form>
+
+      <div id="error-banner" class="banner banner-error hidden" role="alert"></div>
+
+      <div id="ack-panel" class="ack-panel hidden" aria-live="polite">
+        <div class="ack-header">
+          <span class="ack-title">Server Acknowledgement</span>
+          <span id="ack-rtt" class="ack-badge mono">—</span>
+        </div>
+        <dl class="ack-details">
+          <div><dt>Message ID</dt><dd id="ack-id" class="mono">—</dd></div>
+          <div><dt>Server Time</dt><dd id="ack-server-ms" class="mono">—</dd></div>
+          <div><dt>Client IP Seen</dt><dd id="ack-client-ip" class="mono">—</dd></div>
+          <div><dt>Echoed Payload</dt><dd id="ack-echo">—</dd></div>
+        </dl>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/js/poc.js"></script>
+</body>
+</html>

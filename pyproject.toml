@@ -1,0 +1,15 @@
+[project]
+name = "snaplink"
+version = "0.1.0"
+description = "Lightweight, local-first photo transfer utility connecting Android phones with a Windows 11 laptop."
+readme = "README.md"
+requires-python = ">=3.13"
+license = { file = "LICENSE" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-v"
+markers = [
+    "windows_clipboard: requires interactive Windows desktop session for live clipboard access",
+]

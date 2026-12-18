@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>SnapLink — Pair Device</title>
+  <link rel="stylesheet" href="/css/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <h1>SnapLink</h1>
+          <p class="subtitle">Pair Android Device</p>
+        </div>
+      </div>
+      <span id="pair-pill" class="pill pill-checking">Validating...</span>
+    </header>
+
+    <section class="card">
+      <h2 id="pair-heading">Checking Pairing Link</h2>
+      <p id="pair-description" class="meta-note">Verifying QR token with Windows receiver...</p>
+
+      <form id="pair-form" class="stack hidden" style="margin-top: 14px;" novalidate>
+        <label class="field">
+          <span>Device Name</span>
+          <input id="device-name-input" type="text" maxlength="48" value="Android Phone" required autocomplete="off">
+        </label>
+        <button id="pair-submit-btn" type="submit" class="btn btn-primary">Request Pairing</button>
+      </form>
+
+      <div id="pair-error" class="banner banner-error hidden" role="alert"></div>
+
+      <div id="pair-success" class="ack-panel hidden">
+        <div class="ack-header">
+          <span class="ack-title">Device Paired</span>
+          <span class="ack-badge">Ready</span>
+        </div>
+        <p class="meta-note" style="margin-bottom: 12px;">
+          This device is now authorized. Redirecting to SnapLink...
+        </p>
+        <a href="/" class="btn btn-primary" style="display:flex;align-items:center;justify-content:center;text-decoration:none;">
+          Open SnapLink
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/js/pair.js"></script>
+</body>
+</html>

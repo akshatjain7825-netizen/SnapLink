@@ -1,0 +1,1 @@
+"""Shared SnapLink protocol definitions."""
