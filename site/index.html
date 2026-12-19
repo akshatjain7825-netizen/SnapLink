@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SnapLink — Local-First Phone-to-Windows Photo Clipboard</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="container">
+    <header class="hero">
+      <div class="badge">Local-First · Zero Cloud Storage · Free &amp; Open Source</div>
+      <h1>SnapLink</h1>
+      <p class="lead">
+        Capture a photograph on your Android phone, preview or tweak it, tap <strong>Send</strong>,
+        and press <strong>Ctrl+V</strong> on Windows 11—automatically saved and clipboard-ready over your local network.
+      </p>
+      <div class="flow-strip">
+        Capture → Preview → Edit → Send → Auto-Save → Windows Clipboard → Ctrl+V
+      </div>
+    </header>
+
+    <section class="grid">
+      <article class="card">
+        <h2>Private &amp; Offline by Design</h2>
+        <p>
+          This public site hosts project documentation only. SnapLink never uploads, proxies, or stores your photographs in the cloud.
+          The mobile camera interface is served directly by your Windows 11 laptop over local Wi-Fi, Mobile Hotspot, or USB Tethering.
+        </p>
+      </article>
+      <article class="card">
+        <h2>Original Quality First</h2>
+        <p>
+          Unedited photographs transfer byte-for-byte with zero re-encoding. Optional freeform crop, 90° rotation, brightness,
+          and contrast edits export at full edited resolution.
+        </p>
+      </article>
+      <article class="card">
+        <h2>Trusted Local HTTPS &amp; QR Pairing</h2>
+        <p>
+          SnapLink generates an on-device local Root CA and short-lived single-use QR pairing tokens with explicit Windows approval
+          and individual device revocation in SQLite.
+        </p>
+      </article>
+    </section>
+
+    <section class="card docs-card">
+      <h2>Quick Setup on Windows 11 &amp; Android</h2>
+      <ol>
+        <li>Download and extract the standalone <code>SnapLink</code> folder on Windows 11 and launch <code>SnapLink.exe</code> (Windows SmartScreen may prompt once on unsigned personal builds; click <em>More info → Run anyway</em>).</li>
+        <li>Export <code>SnapLink-CA.crt</code> from <strong>Settings</strong> and install it once under <em>Android Settings → Security → Encryption &amp; credentials → Install a certificate → CA certificate</em> for trusted live camera access.</li>
+        <li>Scan the pairing QR code shown on the SnapLink Overview screen and approve your phone on Windows.</li>
+        <li>Capture, review, tap <strong>Send to Windows</strong>, and paste anywhere with <code>Ctrl+V</code>.</li>
+      </ol>
+    </section>
+
+    <footer class="footer">
+      <p>SnapLink · MIT License · Zero telemetry, zero subscriptions.</p>
+    </footer>
+  </main>
+</body>
+</html>

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import sys
 import time
 import uuid
 from datetime import datetime, timezone
@@ -27,7 +28,9 @@ from windows.app.services.transfer_coordinator import (
 
 
 def _default_mobile_dir() -> Path:
-    """Resolve the repository's mobile web client directory."""
+    """Resolve the mobile web client directory in source or PyInstaller frozen builds."""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS) / "mobile"  # type: ignore[attr-defined]
     return Path(__file__).resolve().parents[3] / "mobile"
 
 

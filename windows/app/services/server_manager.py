@@ -78,6 +78,7 @@ class ReceiverServerManager:
                 host=host,
                 port=port,
                 log_level="warning",
+                log_config=None,
                 access_log=False,
                 timeout_keep_alive=15,
                 limit_concurrency=32,

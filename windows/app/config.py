@@ -143,10 +143,11 @@ def setup_logging(log_dir: Path | None = None) -> logging.Logger:
     file_handler.addFilter(redactor)
     logger.addHandler(file_handler)
 
-    stream_handler = logging.StreamHandler()
-    stream_handler.setFormatter(formatter)
-    stream_handler.addFilter(redactor)
-    logger.addHandler(stream_handler)
+    if sys.stderr is not None:
+        stream_handler = logging.StreamHandler()
+        stream_handler.setFormatter(formatter)
+        stream_handler.addFilter(redactor)
+        logger.addHandler(stream_handler)
     return logger
 
 
