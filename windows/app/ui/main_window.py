@@ -43,7 +43,14 @@ from windows.app.services.server_manager import ReceiverServerManager
 from windows.app.services.transfer_coordinator import TransferCoordinator, TransferResult
 from windows.app.storage.files import StorageService
 from windows.app.ui.bridge import DesktopBridge, PendingPairingApproval
-from windows.app.ui.theme import ERROR, SUCCESS, WARNING, build_stylesheet, create_app_icon
+from windows.app.ui.theme import (
+    ERROR,
+    SUCCESS,
+    TEXT_SECONDARY,
+    WARNING,
+    build_stylesheet,
+    create_app_icon,
+)
 
 logger = logging.getLogger("snaplink.ui")
 
@@ -54,8 +61,14 @@ def load_exif_pixmap(image_path: Path, max_width: int, max_height: int) -> QPixm
         return None
     try:
         with Image.open(image_path) as raw:
+            draft_size = max(max_width, max_height) * 2
+            if raw.format == "JPEG":
+                try:
+                    raw.draft("RGB", (draft_size, draft_size))
+                except Exception:
+                    pass
             transposed = ImageOps.exif_transpose(raw)
-            transposed.thumbnail((max_width * 2, max_height * 2), Image.Resampling.LANCZOS)
+            transposed.thumbnail((draft_size, draft_size), Image.Resampling.LANCZOS)
             rgb = transposed.convert("RGB")
             w, h = rgb.size
             data = rgb.tobytes("raw", "RGB")
@@ -125,6 +138,7 @@ class MainWindow(QMainWindow):
         scheme = "https" if settings.use_https else "http"
         self._primary_url: str = f"{scheme}://127.0.0.1:{settings.port}/"
         self._endpoints: list[NetworkEndpoint] = []
+        self._last_discovered_ips: tuple[str, ...] = ()
         self._pairing_expires_utc: datetime | None = None
 
         self.setWindowTitle(f"{APP_NAME} — Photo Receiver")
@@ -158,7 +172,13 @@ class MainWindow(QMainWindow):
         self._qr_timer.timeout.connect(self._update_qr_countdown)
         self._qr_timer.start()
 
+        self._net_watch_timer = QTimer(self)
+        self._net_watch_timer.setInterval(10000)
+        self._net_watch_timer.timeout.connect(self._check_network_changes)
+        self._net_watch_timer.start()
+
         self.refresh_network_info()
+        self._last_discovered_ips = tuple(sorted(ep.ip_address for ep in self._endpoints))
         self.refresh_devices_list()
         self.regenerate_pairing_qr()
         self._apply_server_state_ui(self._server_manager.state, "Ready")
@@ -537,6 +557,22 @@ class MainWindow(QMainWindow):
     def _on_refresh_interfaces_clicked(self) -> None:
         self.refresh_network_info()
         self.regenerate_pairing_qr()
+
+    def _check_network_changes(self) -> None:
+        current_endpoints = discover_local_endpoints()
+        current_ips = tuple(sorted(ep.ip_address for ep in current_endpoints))
+        if current_ips == self._last_discovered_ips:
+            return
+        self._last_discovered_ips = current_ips
+        self.refresh_network_info()
+        self.regenerate_pairing_qr()
+        if self._server_manager.is_running and self._settings.use_https and self._cert_manager is not None:
+            ssl_kwargs = self._resolve_ssl_kwargs()
+            self._server_manager.restart(
+                self._settings.bind_interface,
+                self._settings.port,
+                **ssl_kwargs,
+            )
 
     def refresh_network_info(self) -> None:
         self._endpoints = discover_local_endpoints()

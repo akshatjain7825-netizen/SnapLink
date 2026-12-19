@@ -39,7 +39,7 @@ def test_poc_health_and_static_mobile_page() -> None:
 
     css_resp = client.get("/css/styles.css")
     assert css_resp.status_code == 200
-    js_resp = client.get("/js/poc.js")
+    js_resp = client.get("/js/app.js")
     assert js_resp.status_code == 200
 
 

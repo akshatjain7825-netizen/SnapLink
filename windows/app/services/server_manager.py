@@ -79,6 +79,8 @@ class ReceiverServerManager:
                 port=port,
                 log_level="warning",
                 access_log=False,
+                timeout_keep_alive=15,
+                limit_concurrency=32,
                 ssl_certfile=ssl_certfile,
                 ssl_keyfile=ssl_keyfile,
             )

@@ -2,106 +2,106 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>SnapLink — Receiver Test Client</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>SnapLink — Camera</title>
   <link rel="stylesheet" href="/css/styles.css">
 </head>
 <body>
-  <main class="shell">
+  <main class="app-shell">
     <header class="topbar">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true"></span>
         <div>
           <h1>SnapLink</h1>
-          <p class="subtitle">Milestone 2 · Image Pipeline Test</p>
+          <p id="device-label" class="subtitle">Connecting...</p>
         </div>
       </div>
       <span id="status-pill" class="pill pill-checking" role="status" aria-live="polite">Checking...</span>
     </header>
 
-    <section class="card" aria-labelledby="health-heading">
-      <div class="card-header">
-        <h2 id="health-heading">Receiver Health</h2>
-        <button id="health-btn" type="button" class="btn btn-secondary">Ping Health</button>
-      </div>
-      <dl class="metrics-grid">
-        <div class="metric">
-          <dt>Origin</dt>
-          <dd id="origin-value" class="mono">—</dd>
-        </div>
-        <div class="metric">
-          <dt>Health RTT</dt>
-          <dd id="health-rtt" class="mono">—</dd>
-        </div>
-        <div class="metric">
-          <dt>Protocol</dt>
-          <dd id="protocol-version" class="mono">—</dd>
-        </div>
-        <div class="metric">
-          <dt>Uptime</dt>
-          <dd id="server-uptime" class="mono">—</dd>
-        </div>
-      </dl>
-    </section>
+    <div id="auth-banner" class="banner banner-error hidden" role="alert"></div>
 
-    <section class="card" aria-labelledby="photo-heading">
-      <h2 id="photo-heading">Binary Photo Upload (Save + Clipboard)</h2>
-      <div class="stack">
-        <label class="btn btn-secondary file-trigger" for="photo-input">
-          <span id="photo-label">Capture or Select Photo</span>
-          <input id="photo-input" type="file" accept="image/*" capture="environment" class="sr-only">
+    <div id="success-toast" class="toast hidden" role="status" aria-live="polite">
+      <span class="toast-dot" aria-hidden="true"></span>
+      <span id="success-text">Copied to Windows clipboard</span>
+    </div>
+
+    <!-- Screen 1: Camera-first viewfinder -->
+    <section id="camera-screen" class="screen" aria-label="Camera Capture">
+      <div class="viewfinder-wrap">
+        <video id="camera-video" class="viewfinder-video" autoplay playsinline muted></video>
+
+        <div id="camera-fallback-box" class="fallback-box hidden">
+          <p id="camera-error-text" class="fallback-msg">Live camera preview unavailable.</p>
+          <div class="fallback-actions">
+            <button id="retry-camera-btn" type="button" class="btn btn-secondary">Retry Live Camera</button>
+          </div>
+        </div>
+
+        <div class="viewfinder-overlay-top">
+          <button id="torch-btn" type="button" class="chip-btn hidden" aria-pressed="false">Flash</button>
+          <button id="switch-camera-btn" type="button" class="chip-btn hidden">Switch</button>
+        </div>
+      </div>
+
+      <div class="camera-controls">
+        <label class="btn btn-secondary system-cam-btn" for="native-camera-input">
+          System Camera
+          <input id="native-camera-input" type="file" accept="image/*" capture="environment" class="sr-only">
         </label>
-        <p id="photo-meta" class="meta-note hidden"></p>
-        <button id="upload-btn" type="button" class="btn btn-primary" disabled>Send Photo to Windows Clipboard</button>
-      </div>
-
-      <div id="photo-error" class="banner banner-error hidden" role="alert"></div>
-
-      <div id="photo-ack" class="ack-panel hidden" aria-live="polite">
-        <div class="ack-header">
-          <span id="photo-ack-title" class="ack-title">Saved &amp; Copied</span>
-          <span id="photo-ack-rtt" class="ack-badge mono">—</span>
-        </div>
-        <dl class="ack-details">
-          <div><dt>Transfer ID</dt><dd id="photo-ack-id" class="mono">—</dd></div>
-          <div><dt>Saved Filename</dt><dd id="photo-ack-file" class="mono">—</dd></div>
-          <div><dt>Dimensions</dt><dd id="photo-ack-dims" class="mono">—</dd></div>
-          <div><dt>Save / Clipboard</dt><dd id="photo-ack-stages" class="mono">—</dd></div>
-        </dl>
+        <button id="capture-btn" type="button" class="shutter-btn" aria-label="Capture Photo" disabled>
+          <span class="shutter-inner"></span>
+        </button>
+        <div class="controls-spacer" aria-hidden="true"></div>
       </div>
     </section>
 
-    <section class="card" aria-labelledby="message-heading">
-      <h2 id="message-heading">Test Message &amp; Latency</h2>
-      <form id="message-form" class="stack" novalidate>
-        <label class="field">
-          <span>Device Label (optional)</span>
-          <input id="client-id-input" type="text" maxlength="64" placeholder="e.g. Pixel-8-WiFi" autocomplete="off">
-        </label>
-        <label class="field">
-          <span>Test Message</span>
-          <input id="message-input" type="text" maxlength="4096" value="Hello from Android" required autocomplete="off">
-        </label>
-        <button id="send-btn" type="submit" class="btn btn-secondary">Send Test Message</button>
-      </form>
-
-      <div id="error-banner" class="banner banner-error hidden" role="alert"></div>
-
-      <div id="ack-panel" class="ack-panel hidden" aria-live="polite">
-        <div class="ack-header">
-          <span class="ack-title">Server Acknowledgement</span>
-          <span id="ack-rtt" class="ack-badge mono">—</span>
+    <!-- Screen 2: Preview, Non-Destructive Editor & Explicit Send -->
+    <section id="preview-screen" class="screen hidden" aria-label="Photo Preview and Edit">
+      <div id="preview-stage" class="preview-stage">
+        <div id="canvas-frame" class="canvas-frame">
+          <canvas id="preview-canvas" class="preview-canvas"></canvas>
+          <div id="crop-overlay" class="crop-overlay hidden" aria-label="Crop selection">
+            <div id="crop-box" class="crop-box">
+              <span class="crop-handle handle-nw" data-handle="nw"></span>
+              <span class="crop-handle handle-ne" data-handle="ne"></span>
+              <span class="crop-handle handle-sw" data-handle="sw"></span>
+              <span class="crop-handle handle-se" data-handle="se"></span>
+            </div>
+          </div>
         </div>
-        <dl class="ack-details">
-          <div><dt>Message ID</dt><dd id="ack-id" class="mono">—</dd></div>
-          <div><dt>Server Time</dt><dd id="ack-server-ms" class="mono">—</dd></div>
-          <div><dt>Client IP Seen</dt><dd id="ack-client-ip" class="mono">—</dd></div>
-          <div><dt>Echoed Payload</dt><dd id="ack-echo">—</dd></div>
-        </dl>
+      </div>
+
+      <div id="adjust-panel" class="adjust-panel hidden">
+        <label class="slider-row">
+          <span>Brightness</span>
+          <input id="brightness-slider" type="range" min="-50" max="50" step="1" value="0">
+          <span id="brightness-val" class="mono slider-val">0</span>
+        </label>
+        <label class="slider-row">
+          <span>Contrast</span>
+          <input id="contrast-slider" type="range" min="-50" max="50" step="1" value="0">
+          <span id="contrast-val" class="mono slider-val">0</span>
+        </label>
+      </div>
+
+      <div class="edit-toolbar" role="toolbar" aria-label="Image editing tools">
+        <button id="rotate-btn" type="button" class="tool-btn">Rotate 90°</button>
+        <button id="crop-btn" type="button" class="tool-btn" aria-pressed="false">Crop</button>
+        <button id="adjust-btn" type="button" class="tool-btn" aria-pressed="false">Adjust</button>
+        <button id="reset-edits-btn" type="button" class="tool-btn" disabled>Reset</button>
+      </div>
+
+      <p id="preview-meta" class="meta-note center-text">—</p>
+      <div id="preview-error" class="banner banner-error hidden" role="alert"></div>
+
+      <div class="preview-actions">
+        <button id="retake-btn" type="button" class="btn btn-secondary">Retake</button>
+        <button id="send-btn" type="button" class="btn btn-primary">Send to Windows</button>
       </div>
     </section>
   </main>
 
-  <script type="module" src="/js/poc.js"></script>
+  <script type="module" src="/js/app.js"></script>
 </body>
 </html>

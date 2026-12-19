@@ -16,6 +16,9 @@ from shared.protocol.constants import PROTOCOL_VERSION
 from windows.app.clipboard.windows_clipboard import ClipboardService
 from windows.app.config import AppSettings, ConfigStore
 from windows.app.network.server import create_app
+from windows.app.security.certs import CertManager
+from windows.app.security.device_store import DeviceStore
+from windows.app.security.pairing import PairingCoordinator
 from windows.app.services.server_manager import ReceiverServerManager
 from windows.app.services.transfer_coordinator import TransferCoordinator
 from windows.app.storage.files import StorageService
@@ -108,4 +111,44 @@ def test_desktop_window_receives_transfer_and_persists_settings(tmp_path: Path) 
         server_manager.stop()
         window._tray_icon.hide()
         window.close()
+        app.processEvents()
+
+
+def test_desktop_window_renders_paired_and_revoked_device_cards(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+
+    store = DeviceStore(db_path=tmp_path / "snaplink.db", hmac_key=b"x" * 32)
+    rec_active, _ = store.create_device("Pixel 8", client_ip="10.0.0.10")
+    rec_revoked, _ = store.create_device("Old Phone", client_ip="10.0.0.11")
+    store.revoke_device(rec_revoked.device_id)
+
+    cert_manager = CertManager(tmp_path / "certs")
+    pairing_coord = PairingCoordinator(store)
+    bridge = DesktopBridge()
+    storage = StorageService(tmp_path / "Received")
+    coordinator = TransferCoordinator(
+        storage_service=storage,
+        clipboard_service=ClipboardService(writer=lambda _dib: None),
+    )
+    server_manager = ReceiverServerManager(app_factory=lambda: create_app(coordinator=coordinator))
+    window = MainWindow(
+        settings=AppSettings(destination_folder=str(tmp_path / "Received"), use_https=True),
+        config_store=ConfigStore(tmp_path / "config.json"),
+        storage_service=storage,
+        coordinator=coordinator,
+        server_manager=server_manager,
+        bridge=bridge,
+        pairing_coordinator=pairing_coord,
+        cert_manager=cert_manager,
+    )
+    try:
+        assert window._overview_paired_label.text() == "Paired Devices: 1"
+        assert window._qr_image_label.pixmap() is not None
+        assert not window._qr_image_label.pixmap().isNull()
+        assert rec_active.name == "Pixel 8"
+    finally:
+        window._tray_icon.hide()
+        window.close()
+        store.close()
         app.processEvents()
