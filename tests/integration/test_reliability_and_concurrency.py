@@ -140,7 +140,7 @@ def test_concurrent_https_phones_serialize_clipboard_and_recover_from_restart(tm
                 "/api/v1/transfers",
                 headers={"X-SnapLink-Protocol": PROTOCOL_VERSION},
                 data={"protocol_version": PROTOCOL_VERSION, "transfer_id": "conc-0"},
-                files={"file": ("p0.jpg", _make_jpeg(), "image/jpeg")},
+                files={"file": ("p0.jpg", _make_jpeg(color=(0, 120, 200)), "image/jpeg")},
             )
             assert dup.status_code == 200
             assert dup.json()["deduplicated"] is True

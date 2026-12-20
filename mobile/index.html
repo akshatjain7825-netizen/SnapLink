@@ -3,7 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <title>SnapLink — Camera</title>
+  <meta name="theme-color" content="#6366F1">
+  <title>SnapLink — Mobile Bridge</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png">
+  <link rel="apple-touch-icon" href="/assets/icon-192.png">
   <link rel="stylesheet" href="/css/styles.css">
 </head>
 <body>
@@ -16,8 +20,36 @@
           <p id="device-label" class="subtitle">Connecting...</p>
         </div>
       </div>
-      <span id="status-pill" class="pill pill-checking" role="status" aria-live="polite">Checking...</span>
+      <div class="topbar-actions">
+        <button id="install-pwa-btn" type="button" class="pill pill-install hidden">Install</button>
+        <button id="status-pill" type="button" class="pill pill-checking" role="status" aria-live="polite" title="Connection details">Checking...</button>
+      </div>
     </header>
+
+    <div id="conn-sheet" class="card stack hidden" role="dialog" aria-label="Connection Status and Recovery">
+      <div class="row-between">
+        <h2>Connection &amp; Origin Status</h2>
+        <button id="conn-close-btn" type="button" class="btn btn-secondary compact-btn">Close</button>
+      </div>
+      <p id="conn-origin-info" class="meta-note">—</p>
+      <p id="conn-detail-info" class="meta-note">—</p>
+      <div id="conn-endpoints-list" class="queue-list"></div>
+      <p class="meta-note">If your laptop switches between Wi-Fi, Hotspot, or USB tethering, its private IP origin changes. Browser credentials are origin-scoped — scan the updated QR URL shown on Windows Overview if needed.</p>
+      <div class="inbox-actions">
+        <button id="conn-retry-btn" type="button" class="btn btn-primary compact-btn">Reconnect Now</button>
+        <a id="conn-ca-link" href="/ca.crt" download="SnapLink-CA.crt" class="btn btn-secondary compact-btn hidden">Download Local CA</a>
+      </div>
+    </div>
+
+    <nav id="mode-tabs" class="mode-tabs" aria-label="Transfer Modes">
+      <button type="button" class="mode-tab" data-mode="camera" aria-selected="true">Camera</button>
+      <button type="button" class="mode-tab" data-mode="gallery" aria-selected="false">Gallery</button>
+      <button type="button" class="mode-tab" data-mode="files" aria-selected="false">Files</button>
+      <button type="button" class="mode-tab" data-mode="text" aria-selected="false">Text</button>
+      <button type="button" class="mode-tab" data-mode="studio" aria-selected="false">Studio</button>
+      <button type="button" class="mode-tab" data-mode="inbox" aria-selected="false">Inbox</button>
+      <button type="button" class="mode-tab" data-mode="history" aria-selected="false">History</button>
+    </nav>
 
     <div id="auth-banner" class="banner banner-error hidden" role="alert"></div>
 
@@ -26,7 +58,7 @@
       <span id="success-text">Copied to Windows clipboard</span>
     </div>
 
-    <!-- Screen 1: Camera-first viewfinder -->
+    <!-- Screen 1: Camera-first viewfinder (default launch screen) -->
     <section id="camera-screen" class="screen" aria-label="Camera Capture">
       <div class="viewfinder-wrap">
         <video id="camera-video" class="viewfinder-video" autoplay playsinline muted></video>
@@ -89,7 +121,23 @@
         <button id="rotate-btn" type="button" class="tool-btn">Rotate 90°</button>
         <button id="crop-btn" type="button" class="tool-btn" aria-pressed="false">Crop</button>
         <button id="adjust-btn" type="button" class="tool-btn" aria-pressed="false">Adjust</button>
+        <button id="annotate-btn" type="button" class="tool-btn" aria-pressed="false">Annotate</button>
         <button id="reset-edits-btn" type="button" class="tool-btn" disabled>Reset</button>
+      </div>
+
+      <div id="annotate-panel" class="annotate-panel hidden">
+        <div class="anno-tools-row" role="toolbar" aria-label="Annotation tools">
+          <button type="button" class="tool-btn anno-tool" data-tool="pen" aria-pressed="true">Pen</button>
+          <button type="button" class="tool-btn anno-tool" data-tool="highlighter" aria-pressed="false">Highlight</button>
+          <button type="button" class="tool-btn anno-tool" data-tool="arrow" aria-pressed="false">Arrow</button>
+          <button type="button" class="tool-btn anno-tool" data-tool="rect" aria-pressed="false">Rect</button>
+          <button type="button" class="tool-btn anno-tool" data-tool="text" aria-pressed="false">Text</button>
+          <button type="button" class="tool-btn anno-tool" data-tool="blur" aria-pressed="false">Blur</button>
+          <button type="button" class="tool-btn anno-tool" data-tool="redact" aria-pressed="false">Redact</button>
+          <button id="anno-undo-btn" type="button" class="tool-btn" disabled>Undo</button>
+          <button id="anno-redo-btn" type="button" class="tool-btn" disabled>Redo</button>
+        </div>
+        <p class="meta-note">Solid Redact permanently blacks out text (recommended for secrets; Blur is cosmetic). EXIF/GPS metadata is stripped on export.</p>
       </div>
 
       <p id="preview-meta" class="meta-note center-text">—</p>
@@ -99,6 +147,251 @@
         <button id="retake-btn" type="button" class="btn btn-secondary">Retake</button>
         <button id="send-btn" type="button" class="btn btn-primary">Send to Windows</button>
       </div>
+    </section>
+
+    <!-- Screen 3: Gallery Sharing -->
+    <section id="gallery-screen" class="screen hidden" aria-label="Gallery Sharing">
+      <div class="card stack">
+        <div class="row-between">
+          <h2>Gallery Photos</h2>
+          <span id="gallery-meta" class="meta-note">No items selected</span>
+        </div>
+        <label class="btn btn-secondary file-picker-btn" for="gallery-input">
+          Choose Photos from Gallery
+          <input id="gallery-input" type="file" accept="image/*" multiple class="sr-only">
+        </label>
+        <label class="check-row">
+          <input id="gallery-copy-last" type="checkbox" checked>
+          <span>Copy last sent image to Windows clipboard (batches)</span>
+        </label>
+      </div>
+      <div id="gallery-queue-list" class="queue-list"></div>
+      <div id="gallery-error" class="banner banner-error hidden" role="alert"></div>
+      <div class="share-actions">
+        <button id="gallery-edit-btn" type="button" class="btn btn-secondary" disabled>Edit Single</button>
+        <button id="gallery-cancel-btn" type="button" class="btn btn-secondary hidden">Cancel</button>
+        <button id="gallery-send-btn" type="button" class="btn btn-primary" disabled>Send Gallery Photos</button>
+      </div>
+    </section>
+
+    <!-- Screen 4: Universal Files -->
+    <section id="files-screen" class="screen hidden" aria-label="File Sharing">
+      <div class="card stack">
+        <div class="row-between">
+          <h2>Universal Files</h2>
+          <span id="files-meta" class="meta-note">No items selected</span>
+        </div>
+        <label class="btn btn-secondary file-picker-btn" for="files-input">
+          Choose Any Files (PDF, Video, ZIP...)
+          <input id="files-input" type="file" multiple class="sr-only">
+        </label>
+      </div>
+      <div id="files-queue-list" class="queue-list"></div>
+      <div id="files-error" class="banner banner-error hidden" role="alert"></div>
+      <div class="share-actions">
+        <button id="files-cancel-btn" type="button" class="btn btn-secondary hidden">Cancel</button>
+        <button id="files-send-btn" type="button" class="btn btn-primary" disabled>Send Files</button>
+      </div>
+    </section>
+
+    <!-- Screen 5: Text & Links -->
+    <section id="text-screen" class="screen hidden" aria-label="Text and Link Sharing">
+      <div class="card stack flex-grow-card">
+        <div class="row-between">
+          <h2>Text &amp; Links</h2>
+          <span id="text-byte-count" class="meta-note">0 bytes · UTF-8 Text</span>
+        </div>
+        <textarea id="text-share-input" class="text-area" placeholder="Paste or type text, code, or a URL to copy directly to your Windows 11 clipboard..."></textarea>
+        <label class="check-row">
+          <input id="text-save-file" type="checkbox">
+          <span>Also save as UTF-8 .txt file on Windows</span>
+        </label>
+      </div>
+      <div id="text-error" class="banner banner-error hidden" role="alert"></div>
+      <button id="text-send-btn" type="button" class="btn btn-primary" disabled>Send to Windows Clipboard</button>
+    </section>
+
+    <!-- Screen 6: Document & Image Studio (Scanner + PDF, OCR, QR/Barcode) -->
+    <section id="studio-screen" class="screen hidden" aria-label="Document Studio">
+      <div id="studio-subtabs" class="studio-subtabs" role="tablist" aria-label="Studio Tools">
+        <button type="button" class="studio-subtab" data-studio="scan" aria-selected="true">Scan &amp; PDF</button>
+        <button type="button" class="studio-subtab" data-studio="ocr" aria-selected="false">Offline OCR</button>
+        <button type="button" class="studio-subtab" data-studio="barcode" aria-selected="false">QR / Barcode</button>
+      </div>
+
+      <!-- Studio 1: Document Scanner & Multi-Page PDF -->
+      <div id="studio-scan-pane" class="studio-pane stack">
+        <div class="card stack">
+          <div class="row-between">
+            <h2>Document Scanner</h2>
+            <label class="btn btn-secondary compact-btn" for="scan-file-input">
+              Capture / Pick Doc
+              <input id="scan-file-input" type="file" accept="image/*" capture="environment" class="sr-only">
+            </label>
+          </div>
+          <p id="scan-method-label" class="meta-note">Choose a document photo to detect corners on-device.</p>
+          <div id="scan-stage" class="scan-stage">
+            <canvas id="scan-canvas" class="preview-canvas"></canvas>
+            <div id="scan-handles-layer" class="scan-handles-layer hidden">
+              <span class="scan-handle" data-corner="0" aria-label="Top-left corner"></span>
+              <span class="scan-handle" data-corner="1" aria-label="Top-right corner"></span>
+              <span class="scan-handle" data-corner="2" aria-label="Bottom-right corner"></span>
+              <span class="scan-handle" data-corner="3" aria-label="Bottom-left corner"></span>
+            </div>
+          </div>
+          <div class="filter-pair">
+            <select id="scan-filter-select" class="select-input" aria-label="Scan Filter">
+              <option value="enhanced">Enhanced Contrast</option>
+              <option value="color">Original Color</option>
+              <option value="grayscale">Grayscale</option>
+              <option value="bw">Black &amp; White</option>
+            </select>
+            <button id="scan-warp-btn" type="button" class="btn btn-primary compact-btn" disabled>Apply Scan</button>
+          </div>
+          <div class="inbox-actions">
+            <button id="scan-send-img-btn" type="button" class="btn btn-secondary compact-btn" disabled>Send Scan Photo</button>
+            <button id="scan-add-pdf-btn" type="button" class="btn btn-secondary compact-btn" disabled>Add to PDF</button>
+          </div>
+        </div>
+
+        <div class="card stack">
+          <div class="row-between">
+            <h2>Multi-Page PDF</h2>
+            <label class="btn btn-secondary compact-btn" for="pdf-add-pages-input">
+              Add Pages
+              <input id="pdf-add-pages-input" type="file" accept="image/*" multiple class="sr-only">
+            </label>
+          </div>
+          <div class="filter-pair">
+            <input id="pdf-filename-input" type="text" class="search-input" value="SnapLink_Scan.pdf" aria-label="PDF Filename">
+            <select id="pdf-pagesize-select" class="select-input" aria-label="PDF Page Size">
+              <option value="fit">Fit Image</option>
+              <option value="a4">A4 (150 DPI)</option>
+              <option value="letter">US Letter</option>
+            </select>
+          </div>
+          <label class="check-row">
+            <input id="pdf-copy-ref" type="checkbox">
+            <span>Copy saved PDF file to Windows clipboard</span>
+          </label>
+          <div id="pdf-pages-list" class="queue-list"></div>
+          <button id="pdf-build-btn" type="button" class="btn btn-primary" disabled>Create &amp; Save PDF on Windows</button>
+        </div>
+        <div id="scan-error" class="banner banner-error hidden" role="alert"></div>
+      </div>
+
+      <!-- Studio 2: Offline OCR -->
+      <div id="studio-ocr-pane" class="studio-pane stack hidden">
+        <div class="card stack">
+          <div class="row-between">
+            <h2>Offline Text Recognition</h2>
+            <span id="ocr-status-badge" class="meta-note">Checking...</span>
+          </div>
+          <div class="filter-pair">
+            <select id="ocr-lang-select" class="select-input" aria-label="OCR Language">
+              <option value="en">en</option>
+            </select>
+            <label class="btn btn-secondary compact-btn" for="ocr-file-input">
+              Pick / Capture Image
+              <input id="ocr-file-input" type="file" accept="image/*" capture="environment" class="sr-only">
+            </label>
+          </div>
+          <button id="ocr-run-btn" type="button" class="btn btn-primary" disabled>Extract Text (Offline OCR)</button>
+          <p id="ocr-note-label" class="meta-note"></p>
+        </div>
+        <textarea id="ocr-output-text" class="text-area" placeholder="Extracted text appears here — review and edit before copying or sending..."></textarea>
+        <label class="check-row">
+          <input id="ocr-save-file" type="checkbox">
+          <span>Also save OCR result as UTF-8 .txt on Windows</span>
+        </label>
+        <div id="ocr-error" class="banner banner-error hidden" role="alert"></div>
+        <div class="inbox-actions">
+          <button id="ocr-copy-btn" type="button" class="btn btn-secondary compact-btn" disabled>Copy on Phone</button>
+          <button id="ocr-send-btn" type="button" class="btn btn-primary compact-btn" disabled>Send to Windows</button>
+        </div>
+      </div>
+
+      <!-- Studio 3: QR & Barcode Scanner -->
+      <div id="studio-barcode-pane" class="studio-pane stack hidden">
+        <div class="card stack">
+          <div class="row-between">
+            <h2>QR &amp; Barcode Scanner</h2>
+            <span id="barcode-format-badge" class="meta-note">Ready</span>
+          </div>
+          <label class="btn btn-secondary file-picker-btn" for="barcode-file-input">
+            Capture / Pick QR or Barcode
+            <input id="barcode-file-input" type="file" accept="image/*" capture="environment" class="sr-only">
+          </label>
+          <button id="barcode-run-btn" type="button" class="btn btn-primary" disabled>Decode QR / Barcode</button>
+          <p class="meta-note">Decoded URLs are shown as inert text and are never opened or paired automatically.</p>
+        </div>
+        <textarea id="barcode-value-text" class="text-area" readonly placeholder="Decoded QR / EAN-13 / Code 128 payload appears here..."></textarea>
+        <div id="barcode-error" class="banner banner-error hidden" role="alert"></div>
+        <div class="inbox-actions">
+          <button id="barcode-copy-btn" type="button" class="btn btn-secondary compact-btn" disabled>Copy on Phone</button>
+          <button id="barcode-send-btn" type="button" class="btn btn-primary compact-btn" disabled>Send to Windows</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Screen 6: Inbox (Windows -> Phone) -->
+    <section id="inbox-screen" class="screen hidden" aria-label="Windows to Phone Inbox">
+      <div class="card stack">
+        <div class="row-between">
+          <h2>From Windows</h2>
+          <span id="inbox-meta" class="meta-note">0 pending</span>
+        </div>
+        <div class="row-between">
+          <label class="check-row">
+            <input id="inbox-show-all" type="checkbox">
+            <span>Show completed / declined</span>
+          </label>
+          <button id="inbox-refresh-btn" type="button" class="btn btn-secondary compact-btn">Refresh</button>
+        </div>
+        <label class="check-row">
+          <input id="inbox-auto-copy" type="checkbox" checked>
+          <span>Auto-copy incoming PC text to phone clipboard</span>
+        </label>
+      </div>
+      <div class="card stack">
+        <div class="row-between">
+          <h2>Clipboard Sync</h2>
+          <span id="sync-status-label" class="meta-note">Off by default</span>
+        </div>
+        <div class="inbox-actions">
+          <button id="sync-copy-pc-btn" type="button" class="btn btn-secondary compact-btn" disabled>Copy Latest PC Clip</button>
+          <button id="sync-push-phone-btn" type="button" class="btn btn-primary compact-btn" disabled>Send Phone Clipboard to PC</button>
+        </div>
+      </div>
+      <div id="inbox-error" class="banner banner-error hidden" role="alert"></div>
+      <div id="inbox-list" class="queue-list"></div>
+    </section>
+
+    <!-- Screen 7: Device History -->
+    <section id="history-screen" class="screen hidden" aria-label="Device Transfer History">
+      <div class="card stack">
+        <div class="row-between">
+          <h2>This Device History</h2>
+          <button id="history-refresh-btn" type="button" class="btn btn-secondary compact-btn">Refresh</button>
+        </div>
+        <input id="history-search-input" type="search" class="search-input" placeholder="Search filename or text...">
+        <div class="filter-pair">
+          <select id="history-dir-filter" class="select-input" aria-label="Direction Filter">
+            <option value="">All Directions</option>
+            <option value="inbound">Phone → PC</option>
+            <option value="outbound">PC → Phone</option>
+          </select>
+          <select id="history-kind-filter" class="select-input" aria-label="Type Filter">
+            <option value="">All Types</option>
+            <option value="image">Images</option>
+            <option value="file">Files</option>
+            <option value="text">Text</option>
+            <option value="url">Links</option>
+          </select>
+        </div>
+      </div>
+      <div id="history-error" class="banner banner-error hidden" role="alert"></div>
+      <div id="history-list" class="queue-list"></div>
     </section>
   </main>
 

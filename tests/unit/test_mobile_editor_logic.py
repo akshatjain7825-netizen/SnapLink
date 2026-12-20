@@ -91,3 +91,52 @@ def test_editor_pixel_brightness_contrast_fallback() -> None:
     assert r > 100
     assert g > 128
     assert b == 255
+
+
+def test_editor_annotations_undo_redo_rotation_and_privacy_blur() -> None:
+    res = _run_node_editor(
+        """
+        let st = ed.createDefaultEditState();
+        st = ed.addAnnotation(st, { type: "redact", x: 0.1, y: 0.2, w: 0.3, h: 0.1 });
+        st = ed.addAnnotation(st, { type: "pen", points: [{ x: 0.2, y: 0.3 }], color: "#22C55E" });
+        const afterAddCount = st.annotations.length;
+        const editedAfterAdd = ed.isStateEdited(st);
+
+        st = ed.undoAnnotation(st);
+        const afterUndoCount = st.annotations.length;
+        st = ed.redoAnnotation(st);
+        const afterRedoCount = st.annotations.length;
+
+        const rot = ed.rotateState90(st, 90);
+        const rotRect = rot.annotations[0];
+
+        // Verify pure pixel blur alters region non-trivially without losing alpha
+        const w = 8, h = 8;
+        const data = new Uint8ClampedArray(w * h * 4);
+        for (let i = 0; i < w * h; i += 1) {
+          const val = (i % 2 === 0) ? 250 : 10;
+          data[i * 4] = val;
+          data[i * 4 + 1] = val;
+          data[i * 4 + 2] = val;
+          data[i * 4 + 3] = 255;
+        }
+        ed.applyPixelBlurRegion({ width: w, height: h, data }, 4);
+
+        console.log(JSON.stringify({
+          afterAddCount,
+          editedAfterAdd,
+          afterUndoCount,
+          afterRedoCount,
+          rotRect,
+          blurredFirstPx: [data[0], data[1], data[2], data[3]],
+        }));
+        """
+    )
+    assert res["afterAddCount"] == 2
+    assert res["editedAfterAdd"] is True
+    assert res["afterUndoCount"] == 1
+    assert res["afterRedoCount"] == 2
+    # Rotate (x=0.1, y=0.2, w=0.3, h=0.1) CW 90 deg -> x = 1 - (0.2+0.1) = 0.7, y = 0.1
+    assert abs(res["rotRect"]["x"] - 0.7) < 1e-6
+    assert abs(res["rotRect"]["y"] - 0.1) < 1e-6
+    assert res["blurredFirstPx"][0] == 130 and res["blurredFirstPx"][3] == 255

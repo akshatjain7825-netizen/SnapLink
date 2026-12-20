@@ -8,11 +8,16 @@ import os
 import re
 import sys
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from shared.protocol.constants import APP_NAME, DEFAULT_PORT
+from shared.protocol.constants import (
+    APP_NAME,
+    DEFAULT_PORT,
+    SMART_FOLDER_MODES,
+    SUSPICIOUS_FILE_POLICIES,
+)
 from windows.app.storage.files import default_received_folder
 
 _SECRET_LOG_RE = re.compile(
@@ -42,13 +47,49 @@ class AppSettings:
     launch_at_login: bool = False
     max_upload_mb: int = 30
     use_https: bool = True
+    max_file_mb: int = 512
+    max_batch_items: int = 25
+    max_batch_mb: int = 1024
+    smart_folder_mode: str = "flat"
+    smart_folder_date_format: str = "%Y-%m-%d"
+    suspicious_file_policy: str = "warn"
+    save_text_history_content: bool = False
+    auto_copy_received_text: bool = True
+    history_retention_days: int = 90
+    clipboard_sync_enabled: bool = False
+    clipboard_sync_direction: str = "both"  # "phone_to_pc" | "pc_to_phone" | "both"
+    clipboard_sync_device_id: str = ""
+    clipboard_sync_images: bool = False
+    global_hotkeys_enabled: bool = False
+    shortcuts: dict[str, str] = field(
+        default_factory=lambda: {
+            "open_restore": "Ctrl+Shift+S",
+            "show_history": "Ctrl+Shift+H",
+            "copy_latest": "Ctrl+Shift+L",
+            "send_selected": "Ctrl+Shift+U",
+            "toggle_sync_pause": "Ctrl+Shift+P",
+        }
+    )
 
     def __post_init__(self) -> None:
         if not self.destination_folder:
             self.destination_folder = str(default_received_folder())
         self.port = max(1024, min(65535, int(self.port)))
         self.max_upload_mb = max(1, min(200, int(self.max_upload_mb)))
+        self.max_file_mb = max(1, min(4096, int(self.max_file_mb)))
+        self.max_batch_items = max(1, min(100, int(self.max_batch_items)))
+        self.max_batch_mb = max(10, min(4096, int(self.max_batch_mb)))
+        self.history_retention_days = max(0, min(3650, int(self.history_retention_days)))
+        if self.clipboard_sync_direction not in {"phone_to_pc", "pc_to_phone", "both"}:
+            self.clipboard_sync_direction = "both"
+        self.clipboard_sync_device_id = (self.clipboard_sync_device_id or "").strip()
         self.bind_interface = (self.bind_interface or "0.0.0.0").strip() or "0.0.0.0"
+        if self.smart_folder_mode not in SMART_FOLDER_MODES:
+            self.smart_folder_mode = "flat"
+        if not self.smart_folder_date_format or any(ch in self.smart_folder_date_format for ch in ("/", "\\", "..", ":")):
+            self.smart_folder_date_format = "%Y-%m-%d"
+        if self.suspicious_file_policy not in SUSPICIOUS_FILE_POLICIES:
+            self.suspicious_file_policy = "warn"
 
     @property
     def destination_path(self) -> Path:
@@ -57,6 +98,14 @@ class AppSettings:
     @property
     def max_upload_bytes(self) -> int:
         return self.max_upload_mb * 1024 * 1024
+
+    @property
+    def max_file_bytes(self) -> int:
+        return self.max_file_mb * 1024 * 1024
+
+    @property
+    def max_batch_bytes(self) -> int:
+        return self.max_batch_mb * 1024 * 1024
 
 
 class ConfigStore:
@@ -84,6 +133,31 @@ class ConfigStore:
                 launch_at_login=bool(raw.get("launch_at_login", False)),
                 max_upload_mb=int(raw.get("max_upload_mb", 30)),
                 use_https=bool(raw.get("use_https", True)),
+                max_file_mb=int(raw.get("max_file_mb", 512)),
+                max_batch_items=int(raw.get("max_batch_items", 25)),
+                max_batch_mb=int(raw.get("max_batch_mb", 1024)),
+                smart_folder_mode=str(raw.get("smart_folder_mode", "flat")),
+                smart_folder_date_format=str(raw.get("smart_folder_date_format", "%Y-%m-%d")),
+                suspicious_file_policy=str(raw.get("suspicious_file_policy", "warn")),
+                save_text_history_content=bool(raw.get("save_text_history_content", False)),
+                auto_copy_received_text=bool(raw.get("auto_copy_received_text", True)),
+                history_retention_days=int(raw.get("history_retention_days", 90)),
+                clipboard_sync_enabled=bool(raw.get("clipboard_sync_enabled", False)),
+                clipboard_sync_direction=str(raw.get("clipboard_sync_direction", "both")),
+                clipboard_sync_device_id=str(raw.get("clipboard_sync_device_id", "")),
+                clipboard_sync_images=bool(raw.get("clipboard_sync_images", False)),
+                global_hotkeys_enabled=bool(raw.get("global_hotkeys_enabled", False)),
+                shortcuts=(
+                    {str(k): str(v) for k, v in raw["shortcuts"].items()}
+                    if isinstance(raw.get("shortcuts"), dict)
+                    else {
+                        "open_restore": "Ctrl+Shift+S",
+                        "show_history": "Ctrl+Shift+H",
+                        "copy_latest": "Ctrl+Shift+L",
+                        "send_selected": "Ctrl+Shift+U",
+                        "toggle_sync_pause": "Ctrl+Shift+P",
+                    }
+                ),
             )
         except (OSError, ValueError, TypeError):
             return AppSettings()

@@ -15,9 +15,12 @@ from windows.app.network.server import create_app
 from windows.app.security.certs import CertManager
 from windows.app.security.device_store import DeviceStore
 from windows.app.security.pairing import PairingCoordinator
+from windows.app.services.clipboard_sync import ClipboardSyncService
+from windows.app.services.history_service import HistoryService
 from windows.app.services.server_manager import ReceiverServerManager
 from windows.app.services.transfer_coordinator import TransferCoordinator
 from windows.app.storage.files import StorageService
+from windows.app.storage.transfer_registry import TransferRegistry
 from windows.app.ui.bridge import DesktopBridge
 from windows.app.ui.main_window import MainWindow
 
@@ -37,7 +40,9 @@ def main() -> int:
     bridge = DesktopBridge()
 
     cert_manager = CertManager(app_data_dir / "certs")
-    device_store = DeviceStore(app_data_dir / "snaplink.db")
+    db_path = app_data_dir / "snaplink.db"
+    device_store = DeviceStore(db_path)
+    transfer_registry = TransferRegistry(db_path)
     pairing_coordinator = PairingCoordinator(
         device_store=device_store,
         approval_handler=bridge.request_pairing_approval,
@@ -49,8 +54,25 @@ def main() -> int:
     coordinator = TransferCoordinator(
         storage_service=storage,
         clipboard_service=clipboard,
+        transfer_registry=transfer_registry,
         max_upload_bytes=settings.max_upload_bytes,
+        max_file_bytes=settings.max_file_bytes,
+        max_batch_items=settings.max_batch_items,
+        max_batch_bytes=settings.max_batch_bytes,
+        smart_folder_mode=settings.smart_folder_mode,
+        smart_folder_date_format=settings.smart_folder_date_format,
+        suspicious_file_policy=settings.suspicious_file_policy,
+        save_text_history_content=settings.save_text_history_content,
+        auto_copy_received_text=settings.auto_copy_received_text,
         on_transfer_completed=bridge.emit_transfer_completed,
+    )
+    HistoryService(coordinator).apply_retention(settings.history_retention_days)
+    clipboard_sync = ClipboardSyncService(
+        clipboard_service=clipboard,
+        device_store=device_store,
+        enabled=settings.clipboard_sync_enabled,
+        direction=settings.clipboard_sync_direction,
+        selected_device_id=settings.clipboard_sync_device_id,
     )
 
     window_ref: list[MainWindow] = []
@@ -61,8 +83,10 @@ def main() -> int:
             coordinator=coordinator,
             pairing_coordinator=pairing_coordinator,
             cert_manager=cert_manager,
+            clipboard_sync_service=clipboard_sync,
             require_auth=True,
             is_https=current_https,
+            on_offer_changed=bridge.emit_outbound_changed,
         )
 
     server_manager = ReceiverServerManager(
@@ -79,10 +103,13 @@ def main() -> int:
         bridge=bridge,
         pairing_coordinator=pairing_coordinator,
         cert_manager=cert_manager,
+        clipboard_service=clipboard,
+        clipboard_sync_service=clipboard_sync,
     )
     window_ref.append(window)
     app.aboutToQuit.connect(server_manager.stop)
     app.aboutToQuit.connect(device_store.close)
+    app.aboutToQuit.connect(transfer_registry.close)
     window.show()
 
     if settings.receiver_enabled:

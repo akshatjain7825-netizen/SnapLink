@@ -11,6 +11,9 @@ from typing import Callable
 import uvicorn
 from fastapi import FastAPI
 
+from windows.app.network.discovery import discover_local_endpoints
+from windows.app.network.mdns_advertiser import MdnsAdvertiser
+
 logger = logging.getLogger("snaplink.server_manager")
 
 
@@ -21,9 +24,13 @@ class ReceiverServerManager:
         self,
         app_factory: Callable[[], FastAPI],
         on_state_changed: Callable[[str, str], None] | None = None,
+        *,
+        enable_mdns: bool = True,
     ) -> None:
         self._app_factory = app_factory
         self._on_state_changed = on_state_changed
+        self._enable_mdns = enable_mdns
+        self._mdns = MdnsAdvertiser()
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._server: uvicorn.Server | None = None
@@ -103,6 +110,16 @@ class ReceiverServerManager:
             if server.started:
                 with self._lock:
                     self._state = "running"
+                if self._enable_mdns and host != "127.0.0.1":
+                    primary_ip = host
+                    if host == "0.0.0.0":
+                        eps = discover_local_endpoints()
+                        primary_ip = eps[0].ip_address if eps else "127.0.0.1"
+                    self._mdns.start(
+                        port=port,
+                        ipv4_address=primary_ip,
+                        is_https=bool(ssl_certfile),
+                    )
                 msg = f"Listening on {host}:{port}"
                 self._emit_state("running", msg)
                 return True, msg
@@ -117,6 +134,7 @@ class ReceiverServerManager:
 
     def stop(self) -> None:
         """Signal Uvicorn to shut down gracefully and wait for the background thread."""
+        self._mdns.stop()
         with self._lock:
             server = self._server
             thread = self._thread

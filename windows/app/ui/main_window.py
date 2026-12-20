@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -32,17 +33,30 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from shared.protocol.constants import APP_NAME, PROTOCOL_VERSION
+from shared.protocol.constants import (
+    APP_NAME,
+    PROTOCOL_VERSION,
+    TRANSFER_KIND_FILE,
+    TRANSFER_KIND_IMAGE,
+    TRANSFER_KIND_PDF,
+    TRANSFER_KIND_TEXT,
+    TRANSFER_KIND_URL,
+)
+from windows.app.clipboard.windows_clipboard import ClipboardError, ClipboardService
 from windows.app.config import AppSettings, ConfigStore, set_launch_at_login
 from windows.app.network.discovery import NetworkEndpoint, discover_local_endpoints
 from windows.app.notifications.tray_notifier import TrayNotifier
 from windows.app.security.certs import CertManager
 from windows.app.security.device_store import DeviceRecord
 from windows.app.security.pairing import PairingCoordinator
+from windows.app.services.clipboard_sync import ClipboardSyncService
+from windows.app.services.history_service import HistoryError, HistoryService
+from windows.app.services.outbound_service import OutboundShareError, OutboundShareService
 from windows.app.services.server_manager import ReceiverServerManager
 from windows.app.services.transfer_coordinator import TransferCoordinator, TransferResult
 from windows.app.storage.files import StorageService
 from windows.app.ui.bridge import DesktopBridge, PendingPairingApproval
+from windows.app.ui.shortcuts import DEFAULT_SHORTCUTS, SHORTCUT_LABELS, ShortcutManager
 from windows.app.ui.theme import (
     ERROR,
     SUCCESS,
@@ -122,6 +136,8 @@ class MainWindow(QMainWindow):
         bridge: DesktopBridge,
         pairing_coordinator: PairingCoordinator | None = None,
         cert_manager: CertManager | None = None,
+        clipboard_service: ClipboardService | None = None,
+        clipboard_sync_service: ClipboardSyncService | None = None,
     ) -> None:
         super().__init__()
         self._settings = settings
@@ -132,6 +148,33 @@ class MainWindow(QMainWindow):
         self._bridge = bridge
         self._pairing_coordinator = pairing_coordinator
         self._cert_manager = cert_manager
+        self._clipboard_service = clipboard_service or coordinator.clipboard_service
+        self._recent_session_transfers: list[TransferResult] = []
+        self._outbound_recipient_checks: dict[str, QCheckBox] = {}
+        self._outbound_service = OutboundShareService(
+            coordinator,
+            pairing_coordinator.device_store if pairing_coordinator is not None else None,
+            on_offer_changed=bridge.emit_outbound_changed,
+        )
+        self._history_service = HistoryService(coordinator)
+        self._clipboard_sync = clipboard_sync_service or ClipboardSyncService(
+            clipboard_service=self._clipboard_service,
+            device_store=pairing_coordinator.device_store if pairing_coordinator is not None else None,
+            enabled=settings.clipboard_sync_enabled,
+            direction=settings.clipboard_sync_direction,
+            selected_device_id=settings.clipboard_sync_device_id,
+        )
+        self._shortcut_inputs: dict[str, QLineEdit] = {}
+        self._shortcut_manager = ShortcutManager(
+            self,
+            {
+                "open_restore": self.restore_from_tray,
+                "show_history": lambda: (self.restore_from_tray(), self._select_page(2)),
+                "copy_latest": self._shortcut_copy_latest,
+                "send_selected": lambda: (self.restore_from_tray(), self._select_page(1)),
+                "toggle_sync_pause": self._toggle_clipboard_sync_pause,
+            },
+        )
 
         self._quitting = False
         self._latest_photo_path: Path | None = None
@@ -166,6 +209,10 @@ class MainWindow(QMainWindow):
             self.refresh_devices_list,
             Qt.ConnectionType.QueuedConnection,
         )
+        self._bridge.outbound_changed.connect(
+            self._on_outbound_changed,
+            Qt.ConnectionType.QueuedConnection,
+        )
 
         self._qr_timer = QTimer(self)
         self._qr_timer.setInterval(1000)
@@ -180,9 +227,16 @@ class MainWindow(QMainWindow):
         self.refresh_network_info()
         self._last_discovered_ips = tuple(sorted(ep.ip_address for ep in self._endpoints))
         self.refresh_devices_list()
+        self.refresh_transfers_list()
+        self.refresh_history_list()
         self.regenerate_pairing_qr()
         self._apply_server_state_ui(self._server_manager.state, "Ready")
         self._sync_settings_form()
+        self._apply_shortcuts_from_settings(show_warnings=False)
+
+        sys_clip = QGuiApplication.clipboard()
+        if sys_clip is not None:
+            sys_clip.dataChanged.connect(self._on_system_clipboard_changed)
 
     @property
     def settings(self) -> AppSettings:
@@ -214,6 +268,8 @@ class MainWindow(QMainWindow):
 
         nav_items = [
             ("Overview", self._build_overview_page()),
+            ("Transfers", self._build_transfers_page()),
+            ("History", self._build_history_page()),
             ("Devices", self._build_devices_page()),
             ("Received Photos", self._build_photos_page()),
             ("Settings", self._build_settings_page()),
@@ -300,6 +356,18 @@ class MainWindow(QMainWindow):
         self._overview_interfaces_label.setProperty("class", "Muted")
         self._overview_interfaces_label.setWordWrap(True)
         net_layout.addWidget(self._overview_interfaces_label)
+
+        quick_row = QHBoxLayout()
+        quick_send_file_btn = QPushButton("Send File to Phone...")
+        quick_send_file_btn.setProperty("class", "PrimaryBtn")
+        quick_send_file_btn.clicked.connect(lambda: self._select_page(1))
+        quick_history_btn = QPushButton("Open History & Re-Copy")
+        quick_history_btn.setProperty("class", "SecondaryBtn")
+        quick_history_btn.clicked.connect(lambda: self._select_page(2))
+        quick_row.addWidget(quick_send_file_btn)
+        quick_row.addWidget(quick_history_btn)
+        quick_row.addStretch(1)
+        net_layout.addLayout(quick_row)
         layout.addWidget(net_card)
 
         bottom_row = QHBoxLayout()
@@ -346,6 +414,128 @@ class MainWindow(QMainWindow):
         bottom_row.addWidget(latest_card, 1)
         bottom_row.addWidget(qr_card)
         layout.addLayout(bottom_row, 1)
+        return page
+
+    def _build_transfers_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setSpacing(14)
+
+        header_row = QHBoxLayout()
+        title = QLabel("Transfers — Send to Phone & Outbox")
+        title.setProperty("class", "SectionTitle")
+        open_root_btn = QPushButton("Open Destination Root")
+        open_root_btn.setProperty("class", "SecondaryBtn")
+        open_root_btn.clicked.connect(self.open_destination_folder)
+        refresh_btn = QPushButton("Refresh")
+        refresh_btn.setProperty("class", "SecondaryBtn")
+        refresh_btn.clicked.connect(self.refresh_transfers_list)
+        header_row.addWidget(title)
+        header_row.addStretch(1)
+        header_row.addWidget(open_root_btn)
+        header_row.addWidget(refresh_btn)
+        layout.addLayout(header_row)
+
+        send_card, send_layout = _make_card("Send to Paired Phone(s)")
+        recip_row = QHBoxLayout()
+        recip_lbl = QLabel("Recipients:")
+        recip_lbl.setProperty("class", "Muted")
+        recip_row.addWidget(recip_lbl)
+        self._outbound_recipients_host = QWidget()
+        self._outbound_recipients_layout = QHBoxLayout(self._outbound_recipients_host)
+        self._outbound_recipients_layout.setContentsMargins(0, 0, 0, 0)
+        self._outbound_recipients_layout.setSpacing(10)
+        recip_row.addWidget(self._outbound_recipients_host, 1)
+        send_layout.addLayout(recip_row)
+
+        self._outbound_text_input = QPlainTextEdit()
+        self._outbound_text_input.setPlaceholderText("Type or paste text, code, or a link to share to selected phone(s)...")
+        self._outbound_text_input.setFixedHeight(68)
+        send_layout.addWidget(self._outbound_text_input)
+
+        action_row = QHBoxLayout()
+        send_file_btn = QPushButton("Send File to Phone...")
+        send_file_btn.setProperty("class", "PrimaryBtn")
+        send_file_btn.clicked.connect(self._send_file_to_phones_prompt)
+        send_text_btn = QPushButton("Send Text / Link to Phone")
+        send_text_btn.setProperty("class", "SecondaryBtn")
+        send_text_btn.clicked.connect(self._send_text_to_phones)
+        self._outbound_feedback = QLabel("")
+        self._outbound_feedback.setProperty("class", "Muted")
+        action_row.addWidget(send_file_btn)
+        action_row.addWidget(send_text_btn)
+        action_row.addWidget(self._outbound_feedback, 1)
+        send_layout.addLayout(action_row)
+        layout.addWidget(send_card)
+
+        queue_heading = QLabel("Outbound Delivery Queue")
+        queue_heading.setProperty("class", "CardTitle")
+        layout.addWidget(queue_heading)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        self._transfers_container = QWidget()
+        self._transfers_layout = QVBoxLayout(self._transfers_container)
+        self._transfers_layout.setContentsMargins(0, 0, 0, 0)
+        self._transfers_layout.setSpacing(8)
+        scroll.setWidget(self._transfers_container)
+        layout.addWidget(scroll, 1)
+        return page
+
+    def _build_history_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setSpacing(12)
+
+        header_row = QHBoxLayout()
+        title = QLabel("Transfer History & Re-Copy")
+        title.setProperty("class", "SectionTitle")
+        clear_btn = QPushButton("Clear History Records...")
+        clear_btn.setProperty("class", "SecondaryBtn")
+        clear_btn.clicked.connect(self._clear_history_prompt)
+        refresh_btn = QPushButton("Refresh")
+        refresh_btn.setProperty("class", "SecondaryBtn")
+        refresh_btn.clicked.connect(self.refresh_history_list)
+        header_row.addWidget(title)
+        header_row.addStretch(1)
+        header_row.addWidget(clear_btn)
+        header_row.addWidget(refresh_btn)
+        layout.addLayout(header_row)
+
+        filter_row = QHBoxLayout()
+        self._history_search_input = QLineEdit()
+        self._history_search_input.setPlaceholderText("Search filename, folder, transfer ID, or stored text...")
+        self._history_search_input.textChanged.connect(lambda _t: self.refresh_history_list())
+
+        self._history_dir_combo = QComboBox()
+        self._history_dir_combo.addItem("All Directions", "")
+        self._history_dir_combo.addItem("Phone → Windows", "inbound")
+        self._history_dir_combo.addItem("Windows → Phone", "outbound")
+        self._history_dir_combo.currentIndexChanged.connect(lambda _i: self.refresh_history_list())
+
+        self._history_kind_combo = QComboBox()
+        self._history_kind_combo.addItem("All Types", "")
+        self._history_kind_combo.addItem("Images", "image")
+        self._history_kind_combo.addItem("Files", "file")
+        self._history_kind_combo.addItem("Text", "text")
+        self._history_kind_combo.addItem("Links", "url")
+        self._history_kind_combo.currentIndexChanged.connect(lambda _i: self.refresh_history_list())
+
+        filter_row.addWidget(self._history_search_input, 1)
+        filter_row.addWidget(self._history_dir_combo)
+        filter_row.addWidget(self._history_kind_combo)
+        layout.addLayout(filter_row)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        self._history_container = QWidget()
+        self._history_layout = QVBoxLayout(self._history_container)
+        self._history_layout.setContentsMargins(0, 0, 0, 0)
+        self._history_layout.setSpacing(8)
+        scroll.setWidget(self._history_container)
+        layout.addWidget(scroll, 1)
         return page
 
     def _build_devices_page(self) -> QWidget:
@@ -417,13 +607,20 @@ class MainWindow(QMainWindow):
 
     def _build_settings_page(self) -> QWidget:
         page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(24, 22, 24, 22)
-        layout.setSpacing(14)
+        outer_layout = QVBoxLayout(page)
+        outer_layout.setContentsMargins(24, 22, 24, 22)
+        outer_layout.setSpacing(12)
 
         title = QLabel("Settings")
         title.setProperty("class", "SectionTitle")
-        layout.addWidget(title)
+        outer_layout.addWidget(title)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        inner = QWidget()
+        layout = QVBoxLayout(inner)
+        layout.setContentsMargins(0, 0, 8, 0)
+        layout.setSpacing(14)
 
         card, card_layout = _make_card("Receiver, Security & Storage Configuration")
         form = QFormLayout()
@@ -451,17 +648,45 @@ class MainWindow(QMainWindow):
         self._max_size_spin.setSuffix(" MB")
         form.addRow("Maximum image size:", self._max_size_spin)
 
+        self._max_file_spin = QSpinBox()
+        self._max_file_spin.setRange(1, 4096)
+        self._max_file_spin.setSuffix(" MB")
+        form.addRow("Maximum general file size:", self._max_file_spin)
+
+        self._history_retention_spin = QSpinBox()
+        self._history_retention_spin.setRange(0, 3650)
+        self._history_retention_spin.setSuffix(" days (0 = forever)")
+        form.addRow("History retention:", self._history_retention_spin)
+
+        self._folder_mode_combo = QComboBox()
+        self._folder_mode_combo.addItem("Flat (v1 compatible)", "flat")
+        self._folder_mode_combo.addItem("By Date (YYYY-MM-DD)", "by_date")
+        self._folder_mode_combo.addItem("By File Type", "by_type")
+        self._folder_mode_combo.addItem("By Device Name", "by_device")
+        self._folder_mode_combo.addItem("By Date / File Type", "by_date_type")
+        self._folder_mode_combo.addItem("By Device / Date", "by_device_date")
+        form.addRow("Smart folder organization:", self._folder_mode_combo)
+
+        self._suspicious_policy_combo = QComboBox()
+        self._suspicious_policy_combo.addItem("Save with security warning", "warn")
+        self._suspicious_policy_combo.addItem("Block executable/script files", "deny")
+        form.addRow("Executable / script policy:", self._suspicious_policy_combo)
+
         self._https_chk = QCheckBox("Use trusted local HTTPS (required for live mobile camera)")
         self._enabled_chk = QCheckBox("Enable receiver automatically on launch")
-        self._notify_chk = QCheckBox("Show desktop notifications when photos arrive")
+        self._notify_chk = QCheckBox("Show desktop notifications when transfers arrive")
         self._tray_chk = QCheckBox("Minimize / close window to system tray")
         self._autostart_chk = QCheckBox("Launch SnapLink when Windows signs in")
+        self._auto_text_clip_chk = QCheckBox("Automatically copy incoming text/links to clipboard")
+        self._save_text_history_chk = QCheckBox("Save text/link content in history (off = metadata only)")
 
         form.addRow("Security:", self._https_chk)
         form.addRow("", self._enabled_chk)
         form.addRow("", self._notify_chk)
         form.addRow("", self._tray_chk)
         form.addRow("", self._autostart_chk)
+        form.addRow("", self._auto_text_clip_chk)
+        form.addRow("", self._save_text_history_chk)
         card_layout.addLayout(form)
 
         actions_row = QHBoxLayout()
@@ -474,15 +699,55 @@ class MainWindow(QMainWindow):
         export_ca_btn.setEnabled(self._cert_manager is not None)
         export_ca_btn.clicked.connect(self.export_ca_certificate)
 
+        reset_sc_btn = QPushButton("Reset Shortcuts")
+        reset_sc_btn.setProperty("class", "SecondaryBtn")
+        reset_sc_btn.clicked.connect(self._reset_shortcuts_defaults)
+
         self._settings_feedback = QLabel("")
         self._settings_feedback.setProperty("class", "Muted")
         actions_row.addWidget(save_btn)
         actions_row.addWidget(export_ca_btn)
+        actions_row.addWidget(reset_sc_btn)
         actions_row.addWidget(self._settings_feedback, 1)
         card_layout.addLayout(actions_row)
 
+        sync_card, sync_layout = _make_card("Opt-In Clipboard Sync (Selected Phone Only, Off by Default)")
+        sync_form = QFormLayout()
+        sync_form.setSpacing(8)
+        self._clip_sync_chk = QCheckBox("Enable clipboard synchronization with selected paired device")
+        self._clip_sync_device_combo = QComboBox()
+        self._clip_sync_dir_combo = QComboBox()
+        self._clip_sync_dir_combo.addItem("Bidirectional (PC ↔ Phone)", "both")
+        self._clip_sync_dir_combo.addItem("Windows → Phone only", "pc_to_phone")
+        self._clip_sync_dir_combo.addItem("Phone → Windows only", "phone_to_pc")
+        self._clip_sync_pause_btn = QPushButton("Pause Sync")
+        self._clip_sync_pause_btn.setProperty("class", "SecondaryBtn")
+        self._clip_sync_pause_btn.clicked.connect(self._toggle_clipboard_sync_pause)
+
+        sync_form.addRow("", self._clip_sync_chk)
+        sync_form.addRow("Target phone:", self._clip_sync_device_combo)
+        sync_form.addRow("Sync direction:", self._clip_sync_dir_combo)
+        sync_form.addRow("Live state:", self._clip_sync_pause_btn)
+        sync_layout.addLayout(sync_form)
+
+        sc_card, sc_layout = _make_card("Keyboard Shortcuts (App-Scoped & Optional Global Hotkeys)")
+        sc_form = QFormLayout()
+        sc_form.setSpacing(8)
+        self._global_hotkeys_chk = QCheckBox("Register system-wide Windows hotkeys (never overrides Ctrl+C / Ctrl+V)")
+        sc_form.addRow("Global hotkeys:", self._global_hotkeys_chk)
+        for action_key, label_text in SHORTCUT_LABELS.items():
+            inp = QLineEdit()
+            inp.setPlaceholderText("e.g. Ctrl+Shift+S (leave empty to disable)")
+            self._shortcut_inputs[action_key] = inp
+            sc_form.addRow(f"{label_text}:", inp)
+        sc_layout.addLayout(sc_form)
+
         layout.addWidget(card)
+        layout.addWidget(sync_card)
+        layout.addWidget(sc_card)
         layout.addStretch(1)
+        scroll.setWidget(inner)
+        outer_layout.addWidget(scroll, 1)
         return page
 
     def _build_tray(self) -> None:
@@ -674,6 +939,46 @@ class MainWindow(QMainWindow):
         for dev in devices:
             self._devices_layout.addWidget(self._build_device_card(dev))
         self._devices_layout.addStretch(1)
+        self._refresh_outbound_recipients(devices)
+
+    def _refresh_outbound_recipients(self, devices: list[DeviceRecord]) -> None:
+        previously_checked = {
+            did for did, chk in self._outbound_recipient_checks.items() if chk.isChecked()
+        }
+        while self._outbound_recipients_layout.count():
+            item = self._outbound_recipients_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._outbound_recipient_checks.clear()
+
+        active = [d for d in devices if not d.is_revoked]
+        if not active:
+            lbl = QLabel("No active paired phones available.")
+            lbl.setProperty("class", "Muted")
+            self._outbound_recipients_layout.addWidget(lbl)
+            self._outbound_recipients_layout.addStretch(1)
+            return
+
+        for idx, dev in enumerate(active):
+            chk = QCheckBox(dev.name)
+            if dev.device_id in previously_checked or (not previously_checked and idx == 0 and len(active) == 1):
+                chk.setChecked(True)
+            self._outbound_recipients_layout.addWidget(chk)
+            self._outbound_recipient_checks[dev.device_id] = chk
+        self._outbound_recipients_layout.addStretch(1)
+
+        if hasattr(self, "_clip_sync_device_combo"):
+            cur_dev = self._settings.clipboard_sync_device_id
+            self._clip_sync_device_combo.blockSignals(True)
+            self._clip_sync_device_combo.clear()
+            self._clip_sync_device_combo.addItem("(None selected)", "")
+            for dev in active:
+                self._clip_sync_device_combo.addItem(dev.name, dev.device_id)
+            idx = self._clip_sync_device_combo.findData(cur_dev)
+            if idx >= 0:
+                self._clip_sync_device_combo.setCurrentIndex(idx)
+            self._clip_sync_device_combo.blockSignals(False)
 
     def _build_device_card(self, dev: DeviceRecord) -> QFrame:
         card, card_layout = _make_card()
@@ -747,6 +1052,12 @@ class MainWindow(QMainWindow):
         )
         if answer == QMessageBox.StandardButton.Yes:
             self._pairing_coordinator.device_store.revoke_device(dev.device_id)
+            self._clipboard_sync.revoke_device(dev.device_id)
+            if self._settings.clipboard_sync_device_id == dev.device_id:
+                self._settings.clipboard_sync_enabled = False
+                self._settings.clipboard_sync_device_id = ""
+                self._config_store.save(self._settings)
+                self._sync_settings_form()
             self.refresh_devices_list()
 
     def _remove_device(self, dev: DeviceRecord) -> None:
@@ -831,14 +1142,35 @@ class MainWindow(QMainWindow):
         self._dest_input.setText(self._settings.destination_folder)
         self._port_spin.setValue(self._settings.port)
         self._max_size_spin.setValue(self._settings.max_upload_mb)
+        self._max_file_spin.setValue(self._settings.max_file_mb)
+        self._history_retention_spin.setValue(self._settings.history_retention_days)
         self._https_chk.setChecked(self._settings.use_https)
         self._enabled_chk.setChecked(self._settings.receiver_enabled)
         self._notify_chk.setChecked(self._settings.notifications_enabled)
         self._tray_chk.setChecked(self._settings.minimize_to_tray)
         self._autostart_chk.setChecked(self._settings.launch_at_login)
+        self._auto_text_clip_chk.setChecked(self._settings.auto_copy_received_text)
+        self._save_text_history_chk.setChecked(self._settings.save_text_history_content)
         idx = self._iface_combo.findData(self._settings.bind_interface)
         if idx >= 0:
             self._iface_combo.setCurrentIndex(idx)
+        f_idx = self._folder_mode_combo.findData(self._settings.smart_folder_mode)
+        if f_idx >= 0:
+            self._folder_mode_combo.setCurrentIndex(f_idx)
+        p_idx = self._suspicious_policy_combo.findData(self._settings.suspicious_file_policy)
+        if p_idx >= 0:
+            self._suspicious_policy_combo.setCurrentIndex(p_idx)
+        self._clip_sync_chk.setChecked(self._settings.clipboard_sync_enabled)
+        d_idx = self._clip_sync_dir_combo.findData(self._settings.clipboard_sync_direction)
+        if d_idx >= 0:
+            self._clip_sync_dir_combo.setCurrentIndex(d_idx)
+        cdev_idx = self._clip_sync_device_combo.findData(self._settings.clipboard_sync_device_id)
+        if cdev_idx >= 0:
+            self._clip_sync_device_combo.setCurrentIndex(cdev_idx)
+        self._global_hotkeys_chk.setChecked(self._settings.global_hotkeys_enabled)
+        for key, inp in self._shortcut_inputs.items():
+            inp.setText(self._settings.shortcuts.get(key, DEFAULT_SHORTCUTS.get(key, "")))
+        self._clip_sync_pause_btn.setText("Resume Sync" if self._clipboard_sync.paused else "Pause Sync")
 
     def _save_and_apply_settings(self) -> None:
         folder_text = self._dest_input.text().strip()
@@ -858,6 +1190,16 @@ class MainWindow(QMainWindow):
         old_https = self._settings.use_https
         old_autostart = self._settings.launch_at_login
 
+        from windows.app.ui.shortcuts import validate_shortcut_map
+
+        raw_shortcuts = {k: inp.text() for k, inp in self._shortcut_inputs.items()}
+        try:
+            validated_shortcuts = validate_shortcut_map(raw_shortcuts)
+        except ValueError as exc:
+            self._settings_feedback.setText(str(exc))
+            QMessageBox.warning(self, APP_NAME, str(exc))
+            return
+
         new_settings = AppSettings(
             destination_folder=str(dest_path),
             port=self._port_spin.value(),
@@ -868,12 +1210,39 @@ class MainWindow(QMainWindow):
             launch_at_login=self._autostart_chk.isChecked(),
             max_upload_mb=self._max_size_spin.value(),
             use_https=self._https_chk.isChecked(),
+            max_file_mb=self._max_file_spin.value(),
+            max_batch_items=self._settings.max_batch_items,
+            max_batch_mb=self._settings.max_batch_mb,
+            smart_folder_mode=str(self._folder_mode_combo.currentData() or "flat"),
+            smart_folder_date_format=self._settings.smart_folder_date_format,
+            suspicious_file_policy=str(self._suspicious_policy_combo.currentData() or "warn"),
+            save_text_history_content=self._save_text_history_chk.isChecked(),
+            auto_copy_received_text=self._auto_text_clip_chk.isChecked(),
+            history_retention_days=self._history_retention_spin.value(),
+            clipboard_sync_enabled=self._clip_sync_chk.isChecked(),
+            clipboard_sync_direction=str(self._clip_sync_dir_combo.currentData() or "both"),
+            clipboard_sync_device_id=str(self._clip_sync_device_combo.currentData() or ""),
+            clipboard_sync_images=self._settings.clipboard_sync_images,
+            global_hotkeys_enabled=self._global_hotkeys_chk.isChecked(),
+            shortcuts=validated_shortcuts,
         )
 
         self._config_store.save(new_settings)
         self._settings = new_settings
+        self._clipboard_sync.configure(
+            enabled=new_settings.clipboard_sync_enabled,
+            direction=new_settings.clipboard_sync_direction,
+            selected_device_id=new_settings.clipboard_sync_device_id,
+        )
+        self._apply_shortcuts_from_settings(show_warnings=True)
+        self._history_service.apply_retention(new_settings.history_retention_days)
         self._storage_service.set_destination_dir(new_settings.destination_path)
         self._coordinator.max_upload_bytes = new_settings.max_upload_bytes
+        self._coordinator.max_file_bytes = new_settings.max_file_bytes
+        self._coordinator.smart_folder_mode = new_settings.smart_folder_mode
+        self._coordinator.suspicious_file_policy = new_settings.suspicious_file_policy
+        self._coordinator.save_text_history_content = new_settings.save_text_history_content
+        self._coordinator.auto_copy_received_text = new_settings.auto_copy_received_text
         self._notifier.enabled = new_settings.notifications_enabled
 
         if new_settings.launch_at_login != old_autostart:
@@ -924,7 +1293,10 @@ class MainWindow(QMainWindow):
         if not isinstance(result, TransferResult):
             return
 
-        if result.saved_path:
+        self._recent_session_transfers.insert(0, result)
+        del self._recent_session_transfers[40:]
+
+        if result.kind == TRANSFER_KIND_IMAGE and result.saved_path:
             photo_path = Path(result.saved_path)
             self._latest_photo_path = photo_path
             self._open_latest_btn.setEnabled(photo_path.is_file())
@@ -939,27 +1311,309 @@ class MainWindow(QMainWindow):
                 self._photo_page_preview.setPixmap(large)
                 self._photo_page_preview.setText("")
 
-        size_str = f"{(result.file_size or 0) / 1024:.1f} KB" if result.file_size else "—"
-        dims_str = (
-            f"{result.image_width} × {result.image_height}"
-            if result.image_width and result.image_height
-            else "—"
-        )
-        self._overview_latest_meta.setText(
-            f"{result.saved_filename or '—'}  ({size_str}, {dims_str})"
-        )
+            size_str = f"{(result.file_size or 0) / 1024:.1f} KB" if result.file_size else "—"
+            dims_str = (
+                f"{result.image_width} × {result.image_height}"
+                if result.image_width and result.image_height
+                else "—"
+            )
+            self._overview_latest_meta.setText(
+                f"{result.saved_filename or '—'}  ({size_str}, {dims_str})"
+            )
+            self._photo_page_details.setText(
+                f"Filename: {result.saved_filename or '—'}   |   "
+                f"Size: {size_str}   |   Dimensions: {dims_str}"
+            )
+        elif result.kind in {TRANSFER_KIND_TEXT, TRANSFER_KIND_URL}:
+            label = "Link" if result.kind == TRANSFER_KIND_URL else "UTF-8 Text"
+            self._overview_latest_meta.setText(
+                f"{label} ({result.file_size or 0} bytes)"
+            )
+        elif result.kind == TRANSFER_KIND_PDF:
+            size_str = f"{(result.file_size or 0) / 1024:.1f} KB" if result.file_size else "—"
+            self._overview_latest_meta.setText(
+                f"PDF: {result.saved_filename or '—'}  ({size_str})"
+            )
+        elif result.kind == TRANSFER_KIND_FILE:
+            warn = "  [Warning: executable/script]" if result.warning_code else ""
+            size_str = f"{(result.file_size or 0) / 1024:.1f} KB" if result.file_size else "—"
+            self._overview_latest_meta.setText(
+                f"File: {result.saved_filename or '—'}  ({size_str}){warn}"
+            )
+
         self._overview_pipeline_status.setText(
             f"Save: {result.file_save_status}   |   "
             f"Clipboard: {result.clipboard_status}   |   "
             f"Server: {result.server_timing_ms.total_ms:.1f} ms"
         )
-        self._photo_page_details.setText(
-            f"Filename: {result.saved_filename or '—'}   |   "
-            f"Size: {size_str}   |   Dimensions: {dims_str}"
-        )
 
         self._notifier.notify_transfer(result)
         self.refresh_devices_list()
+        self.refresh_transfers_list()
+        self.refresh_history_list()
+
+    def _on_outbound_changed(self) -> None:
+        self.refresh_transfers_list()
+        self.refresh_history_list()
+
+    def _selected_outbound_recipient_ids(self) -> list[str]:
+        return [did for did, chk in self._outbound_recipient_checks.items() if chk.isChecked()]
+
+    def _send_file_to_phones_prompt(self) -> None:
+        recipients = self._selected_outbound_recipient_ids()
+        if not recipients:
+            self._outbound_feedback.setText("Select at least one paired phone recipient first.")
+            return
+        file_str, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select File to Send to Phone(s)",
+            str(Path.home()),
+            "All Files (*.*)",
+        )
+        if not file_str:
+            return
+        try:
+            offers = self._outbound_service.create_file_offers(Path(file_str), recipients)
+            self._outbound_feedback.setText(f"Queued '{Path(file_str).name}' for {len(offers)} phone(s).")
+            self.refresh_transfers_list()
+            self.refresh_history_list()
+        except OutboundShareError as exc:
+            QMessageBox.warning(self, APP_NAME, exc.message)
+
+    def _send_text_to_phones(self) -> None:
+        recipients = self._selected_outbound_recipient_ids()
+        if not recipients:
+            self._outbound_feedback.setText("Select at least one paired phone recipient first.")
+            return
+        text = self._outbound_text_input.toPlainText()
+        if not text.strip():
+            self._outbound_feedback.setText("Enter text or a URL to send.")
+            return
+        try:
+            offers = self._outbound_service.create_text_offers(text, recipients)
+            self._outbound_text_input.clear()
+            self._outbound_feedback.setText(f"Sent text offer to {len(offers)} phone(s).")
+            self.refresh_transfers_list()
+            self.refresh_history_list()
+        except OutboundShareError as exc:
+            QMessageBox.warning(self, APP_NAME, exc.message)
+
+    def _cancel_outbound_offer(self, offer_id: str) -> None:
+        self._outbound_service.cancel_offer(offer_id)
+        self.refresh_transfers_list()
+        self.refresh_history_list()
+
+    def refresh_transfers_list(self) -> None:
+        while self._transfers_layout.count():
+            item = self._transfers_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+        device_names: dict[str, str] = {}
+        if self._pairing_coordinator is not None:
+            for d in self._pairing_coordinator.device_store.list_devices(include_revoked=True):
+                device_names[d.device_id] = d.name
+
+        offers = []
+        if self._coordinator.transfer_registry is not None:
+            offers = self._coordinator.transfer_registry.list_recent_outbound_offers(limit=40)
+
+        if not offers:
+            card, card_layout = _make_card("No Outbound Offers Yet")
+            note = QLabel("Files and text sent from Windows to your paired phones appear here with live delivery state.")
+            note.setProperty("class", "Muted")
+            card_layout.addWidget(note)
+            self._transfers_layout.addWidget(card)
+            self._transfers_layout.addStretch(1)
+            return
+
+        for offer in offers:
+            card, card_layout = _make_card()
+            top = QHBoxLayout()
+            kind_badge = QLabel(offer.kind.upper())
+            kind_badge.setStyleSheet(
+                "padding: 2px 8px; border-radius: 6px; background: #252730; font-weight: 600;"
+            )
+            title_lbl = QLabel(offer.title)
+            title_lbl.setStyleSheet("font-weight: 600;")
+
+            status_color = (
+                SUCCESS if offer.status in {"downloaded", "acknowledged"}
+                else (ERROR if offer.status in {"declined", "canceled", "expired", "source_missing", "source_changed"} else WARNING)
+            )
+            status_lbl = QLabel(offer.status.upper())
+            status_lbl.setStyleSheet(
+                f"padding: 2px 8px; border-radius: 6px; background: #252730; color: {status_color}; font-weight: 600;"
+            )
+
+            top.addWidget(kind_badge)
+            top.addSpacing(6)
+            top.addWidget(title_lbl, 1)
+            top.addWidget(status_lbl)
+
+            if offer.status in {"pending", "downloading", "downloaded"}:
+                cancel_btn = QPushButton("Cancel")
+                cancel_btn.setProperty("class", "SecondaryBtn")
+                cancel_btn.clicked.connect(lambda _c=False, oid=offer.offer_id: self._cancel_outbound_offer(oid))
+                top.addWidget(cancel_btn)
+
+            target_name = device_names.get(offer.target_device_id, offer.target_device_id[:10])
+            size_kb = float(offer.file_size) / 1024.0
+            meta_lbl = QLabel(
+                f"To: {target_name}  |  Size: {size_kb:.1f} KB  |  "
+                f"Served: {offer.bytes_served} B  |  Created: {_format_local_timestamp(offer.created_at)}"
+            )
+            meta_lbl.setProperty("class", "Muted")
+            meta_lbl.setWordWrap(True)
+
+            card_layout.addLayout(top)
+            card_layout.addWidget(meta_lbl)
+            self._transfers_layout.addWidget(card)
+        self._transfers_layout.addStretch(1)
+
+    def refresh_history_list(self) -> None:
+        while self._history_layout.count():
+            item = self._history_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+        device_names: dict[str, str] = {}
+        if self._pairing_coordinator is not None:
+            for d in self._pairing_coordinator.device_store.list_devices(include_revoked=True):
+                device_names[d.device_id] = d.name
+
+        query = self._history_search_input.text().strip() if hasattr(self, "_history_search_input") else ""
+        direction = str(self._history_dir_combo.currentData() or "") if hasattr(self, "_history_dir_combo") else ""
+        kind = str(self._history_kind_combo.currentData() or "") if hasattr(self, "_history_kind_combo") else ""
+
+        records = self._history_service.search(
+            direction=direction or None,
+            kind=kind or None,
+            query=query or None,
+            limit=60,
+        )
+
+        if not records:
+            card, card_layout = _make_card("No Matching History")
+            note = QLabel("Transfers matching your filter will appear here once completed or queued.")
+            note.setProperty("class", "Muted")
+            card_layout.addWidget(note)
+            self._history_layout.addWidget(card)
+            self._history_layout.addStretch(1)
+            return
+
+        for rec in records:
+            card, card_layout = _make_card()
+            top = QHBoxLayout()
+            dir_badge = QLabel("PC → PHONE" if rec.direction == "outbound" else "PHONE → PC")
+            dir_badge.setStyleSheet(
+                "padding: 2px 7px; border-radius: 6px; background: #252730; color: #A1A1AA; font-weight: 600;"
+            )
+            kind_badge = QLabel(rec.kind.upper())
+            kind_badge.setStyleSheet(
+                "padding: 2px 8px; border-radius: 6px; background: #252730; font-weight: 600;"
+            )
+            title = rec.saved_filename or rec.original_filename or f"{rec.kind.upper()} ({rec.file_size or 0} B)"
+            title_lbl = QLabel(title)
+            title_lbl.setStyleSheet("font-weight: 600;")
+
+            top.addWidget(dir_badge)
+            top.addSpacing(4)
+            top.addWidget(kind_badge)
+            top.addSpacing(6)
+            top.addWidget(title_lbl, 1)
+
+            if rec.warning_code:
+                warn_lbl = QLabel("Executable/Script")
+                warn_lbl.setStyleSheet(f"color: {WARNING}; font-weight: 600;")
+                top.addWidget(warn_lbl)
+
+            recopy_btn = QPushButton("Re-Copy")
+            recopy_btn.setProperty("class", "PrimaryBtn")
+            recopy_btn.clicked.connect(
+                lambda _c=False, d=rec.device_id, tid=rec.transfer_id, dr=rec.direction: self._recopy_history_item(d, tid, dr)
+            )
+            top.addWidget(recopy_btn)
+
+            if rec.saved_path:
+                path_obj = Path(rec.saved_path)
+                open_dir_btn = QPushButton("Folder")
+                open_dir_btn.setProperty("class", "SecondaryBtn")
+                open_dir_btn.clicked.connect(
+                    lambda _c=False, p=path_obj: QDesktopServices.openUrl(QUrl.fromLocalFile(str(p.parent)))
+                )
+                top.addWidget(open_dir_btn)
+
+            del_btn = QPushButton("Delete...")
+            del_btn.setProperty("class", "SecondaryBtn")
+            del_btn.clicked.connect(
+                lambda _c=False, d=rec.device_id, tid=rec.transfer_id, dr=rec.direction, sp=rec.saved_path: self._delete_history_prompt(d, tid, dr, sp)
+            )
+            top.addWidget(del_btn)
+
+            dev_label = device_names.get(rec.device_id, rec.device_id[:10])
+            size_kb = float(rec.file_size or 0) / 1024.0
+            meta_lbl = QLabel(
+                f"Device: {dev_label}  |  Status: {rec.status}  |  "
+                f"Clipboard: {rec.clipboard_status or '—'}  |  Size: {size_kb:.1f} KB  |  "
+                f"{rec.total_ms:.1f} ms  |  {_format_local_timestamp(rec.created_at)}"
+            )
+            meta_lbl.setProperty("class", "Muted")
+            meta_lbl.setWordWrap(True)
+
+            card_layout.addLayout(top)
+            card_layout.addWidget(meta_lbl)
+            self._history_layout.addWidget(card)
+        self._history_layout.addStretch(1)
+
+    def _recopy_history_item(self, device_id: str, transfer_id: str, direction: str) -> None:
+        try:
+            msg = self._history_service.recopy_to_clipboard(device_id, transfer_id, direction)
+            self._notifier.notify_text(f"{APP_NAME} — Re-Copy", msg)
+        except HistoryError as exc:
+            QMessageBox.warning(self, APP_NAME, exc.message)
+
+    def _delete_history_prompt(
+        self,
+        device_id: str,
+        transfer_id: str,
+        direction: str,
+        saved_path: str | None,
+    ) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle("Delete History Entry")
+        box.setText("Choose how to remove this transfer record:")
+        rec_only_btn = box.addButton("Remove Record Only", QMessageBox.ButtonRole.AcceptRole)
+        both_btn = None
+        if direction == "inbound" and saved_path:
+            both_btn = box.addButton("Delete Record & Received File", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked == rec_only_btn:
+            self._history_service.delete_entry(device_id, transfer_id, direction, delete_file=False)
+            self.refresh_history_list()
+        elif both_btn is not None and clicked == both_btn:
+            self._history_service.delete_entry(device_id, transfer_id, direction, delete_file=True)
+            self.refresh_history_list()
+
+    def _clear_history_prompt(self) -> None:
+        answer = QMessageBox.question(
+            self,
+            "Clear Transfer History",
+            "Clear all transfer history metadata records from the database?\n\nSaved files on disk will NOT be deleted.",
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._history_service.clear_history()
+            self.refresh_history_list()
+
+    def _copy_file_to_clipboard(self, file_path: Path) -> None:
+        try:
+            self._clipboard_service.copy_file_drop([file_path])
+        except ClipboardError as exc:
+            QMessageBox.warning(self, APP_NAME, exc.message)
 
     def open_destination_folder(self) -> None:
         dest = self._storage_service.destination_dir
@@ -973,8 +1627,50 @@ class MainWindow(QMainWindow):
             else:
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._latest_photo_path)))
 
+    def _on_system_clipboard_changed(self) -> None:
+        sys_clip = QGuiApplication.clipboard()
+        if sys_clip is None:
+            return
+        text = sys_clip.text()
+        if text:
+            self._clipboard_sync.publish_pc_text(text)
+
+    def _toggle_clipboard_sync_pause(self) -> None:
+        paused = self._clipboard_sync.set_paused(not self._clipboard_sync.paused)
+        self._clip_sync_pause_btn.setText("Resume Sync" if paused else "Pause Sync")
+        self._notifier.notify_text(
+            f"{APP_NAME} — Clipboard Sync",
+            "Clipboard sync paused." if paused else "Clipboard sync resumed.",
+        )
+
+    def _shortcut_copy_latest(self) -> None:
+        records = self._history_service.search(limit=1)
+        if not records:
+            return
+        rec = records[0]
+        self._recopy_history_item(rec.device_id, rec.transfer_id, rec.direction)
+
+    def _reset_shortcuts_defaults(self) -> None:
+        for key, inp in self._shortcut_inputs.items():
+            inp.setText(DEFAULT_SHORTCUTS.get(key, ""))
+        self._global_hotkeys_chk.setChecked(False)
+        self._settings_feedback.setText("Shortcut fields reset to defaults (click Save & Apply).")
+
+    def _apply_shortcuts_from_settings(self, *, show_warnings: bool) -> None:
+        try:
+            warnings_out = self._shortcut_manager.apply(
+                self._settings.shortcuts,
+                enable_global=self._settings.global_hotkeys_enabled,
+            )
+            if show_warnings and warnings_out:
+                QMessageBox.information(self, APP_NAME, "\n".join(warnings_out))
+        except ValueError as exc:
+            if show_warnings:
+                QMessageBox.warning(self, APP_NAME, str(exc))
+
     def quit_application(self) -> None:
         self._quitting = True
+        self._shortcut_manager.clear()
         self._server_manager.stop()
         if self._pairing_coordinator is not None:
             self._pairing_coordinator.device_store.close()
@@ -988,6 +1684,7 @@ class MainWindow(QMainWindow):
             event.ignore()
             self.hide()
             return
+        self._shortcut_manager.clear()
         self._server_manager.stop()
         if self._pairing_coordinator is not None:
             self._pairing_coordinator.device_store.close()

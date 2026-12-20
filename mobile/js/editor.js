@@ -11,16 +11,84 @@ export function createDefaultEditState() {
     cropNorm: { x: 0, y: 0, w: 1, h: 1 },
     brightness: 0, // -50 .. +50
     contrast: 0,   // -50 .. +50
+    annotations: [],
+    redoStack: [],
+  };
+}
+
+function _rotatePointCW(pt) {
+  return { x: 1 - pt.y, y: pt.x };
+}
+
+function _rotateRectCW(rect) {
+  // Normalized rect (x, y, w, h) rotated 90 deg clockwise around [0..1]
+  return {
+    x: 1 - (rect.y + rect.h),
+    y: rect.x,
+    w: rect.h,
+    h: rect.w,
+  };
+}
+
+export function addAnnotation(state, annotation) {
+  const nextList = [...(state.annotations || []), annotation];
+  return {
+    ...state,
+    annotations: nextList,
+    redoStack: [],
+  };
+}
+
+export function undoAnnotation(state) {
+  const list = state.annotations || [];
+  if (list.length === 0) return state;
+  const popped = list[list.length - 1];
+  return {
+    ...state,
+    annotations: list.slice(0, -1),
+    redoStack: [...(state.redoStack || []), popped],
+  };
+}
+
+export function redoAnnotation(state) {
+  const redo = state.redoStack || [];
+  if (redo.length === 0) return state;
+  const restored = redo[redo.length - 1];
+  return {
+    ...state,
+    annotations: [...(state.annotations || []), restored],
+    redoStack: redo.slice(0, -1),
   };
 }
 
 export function rotateState90(state, deltaDeg = 90) {
+  const steps = ((((deltaDeg / 90) % 4) + 4) % 4);
   const nextRot = (((state.rotationDeg + deltaDeg) % 360) + 360) % 360;
+  let nextAnnotations = (state.annotations || []).map((ann) => ({ ...ann }));
+  for (let s = 0; s < steps; s += 1) {
+    nextAnnotations = nextAnnotations.map((ann) => {
+      if (ann.type === "pen" || ann.type === "highlighter") {
+        return { ...ann, points: (ann.points || []).map(_rotatePointCW) };
+      }
+      if (ann.type === "arrow") {
+        const p1 = _rotatePointCW({ x: ann.x1, y: ann.y1 });
+        const p2 = _rotatePointCW({ x: ann.x2, y: ann.y2 });
+        return { ...ann, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+      }
+      if (ann.type === "text") {
+        const p = _rotatePointCW({ x: ann.x, y: ann.y });
+        return { ...ann, x: p.x, y: p.y };
+      }
+      return { ...ann, ..._rotateRectCW(ann) };
+    });
+  }
   // Reset normalized crop to full frame on 90-degree orientation change for predictable UX
   return {
     ...state,
     rotationDeg: nextRot,
     cropNorm: { x: 0, y: 0, w: 1, h: 1 },
+    annotations: nextAnnotations,
+    redoStack: [],
   };
 }
 
@@ -43,11 +111,13 @@ export function isStateEdited(state) {
     Math.abs(c.y) > 0.002 ||
     Math.abs(c.w - 1) > 0.002 ||
     Math.abs(c.h - 1) > 0.002;
+  const hasAnnotations = Array.isArray(state.annotations) && state.annotations.length > 0;
   return (
     state.rotationDeg !== 0 ||
     state.brightness !== 0 ||
     state.contrast !== 0 ||
-    hasCrop
+    hasCrop ||
+    hasAnnotations
   );
 }
 
@@ -92,6 +162,136 @@ export function applyBrightnessContrastPixels(imageData, brightness, contrast) {
     }
   }
   return imageData;
+}
+
+/**
+ * Pure block-pixelation / box-blur over an ImageData region (for burn-in privacy blur).
+ */
+export function applyPixelBlurRegion(imageData, blockSize = 12) {
+  const w = imageData.width;
+  const h = imageData.height;
+  const data = imageData.data;
+  const step = Math.max(4, Math.round(blockSize));
+  for (let by = 0; by < h; by += step) {
+    for (let bx = 0; bx < w; bx += step) {
+      const bw = Math.min(step, w - bx);
+      const bh = Math.min(step, h - by);
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      let count = 0;
+      for (let y = by; y < by + bh; y += 1) {
+        for (let x = bx; x < bx + bw; x += 1) {
+          const idx = (y * w + x) * 4;
+          sr += data[idx];
+          sg += data[idx + 1];
+          sb += data[idx + 2];
+          count += 1;
+        }
+      }
+      const ar = Math.round(sr / count);
+      const ag = Math.round(sg / count);
+      const ab = Math.round(sb / count);
+      for (let y = by; y < by + bh; y += 1) {
+        for (let x = bx; x < bx + bw; x += 1) {
+          const idx = (y * w + x) * 4;
+          data[idx] = ar;
+          data[idx + 1] = ag;
+          data[idx + 2] = ab;
+          data[idx + 3] = 255;
+        }
+      }
+    }
+  }
+  return imageData;
+}
+
+export function renderAnnotationsToContext(ctx, width, height, annotations) {
+  if (!Array.isArray(annotations) || annotations.length === 0) return;
+  const baseUnit = Math.max(1, Math.min(width, height));
+
+  for (const ann of annotations) {
+    if (!ann || !ann.type) continue;
+    ctx.save();
+    if (ann.type === "blur") {
+      const rx = Math.max(0, Math.min(width - 1, Math.round((ann.x || 0) * width)));
+      const ry = Math.max(0, Math.min(height - 1, Math.round((ann.y || 0) * height)));
+      const rw = Math.max(1, Math.min(width - rx, Math.round((ann.w || 0) * width)));
+      const rh = Math.max(1, Math.min(height - ry, Math.round((ann.h || 0) * height)));
+      const block = Math.max(8, Math.round(baseUnit * 0.025));
+      const region = ctx.getImageData(rx, ry, rw, rh);
+      applyPixelBlurRegion(region, block);
+      ctx.putImageData(region, rx, ry);
+    } else if (ann.type === "redact") {
+      const rx = Math.round((ann.x || 0) * width);
+      const ry = Math.round((ann.y || 0) * height);
+      const rw = Math.round((ann.w || 0) * width);
+      const rh = Math.round((ann.h || 0) * height);
+      ctx.fillStyle = ann.color || "#000000";
+      ctx.globalAlpha = 1.0;
+      ctx.fillRect(rx, ry, rw, rh);
+    } else if (ann.type === "rect") {
+      const rx = (ann.x || 0) * width;
+      const ry = (ann.y || 0) * height;
+      const rw = (ann.w || 0) * width;
+      const rh = (ann.h || 0) * height;
+      ctx.strokeStyle = ann.color || "#6366F1";
+      ctx.lineWidth = Math.max(2, (ann.widthNorm || 0.006) * baseUnit);
+      ctx.strokeRect(rx, ry, rw, rh);
+    } else if (ann.type === "arrow") {
+      const x1 = (ann.x1 || 0) * width;
+      const y1 = (ann.y1 || 0) * height;
+      const x2 = (ann.x2 || 0) * width;
+      const y2 = (ann.y2 || 0) * height;
+      const lw = Math.max(2, (ann.widthNorm || 0.006) * baseUnit);
+      const headLen = Math.max(12, lw * 4);
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.strokeStyle = ann.color || "#EF4444";
+      ctx.fillStyle = ann.color || "#EF4444";
+      ctx.lineWidth = lw;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+    } else if (ann.type === "pen" || ann.type === "highlighter") {
+      const pts = ann.points || [];
+      if (pts.length > 0) {
+        ctx.strokeStyle = ann.color || (ann.type === "highlighter" ? "#FACC15" : "#22C55E");
+        ctx.lineWidth = Math.max(
+          ann.type === "highlighter" ? 10 : 2,
+          (ann.widthNorm || (ann.type === "highlighter" ? 0.032 : 0.006)) * baseUnit
+        );
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.globalAlpha = ann.type === "highlighter" ? 0.36 : 1.0;
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x * width, pts[0].y * height);
+        for (let i = 1; i < pts.length; i += 1) {
+          ctx.lineTo(pts[i].x * width, pts[i].y * height);
+        }
+        ctx.stroke();
+      }
+    } else if (ann.type === "text" && ann.text) {
+      const tx = (ann.x || 0) * width;
+      const ty = (ann.y || 0) * height;
+      const fontSize = Math.max(14, Math.round((ann.sizeNorm || 0.035) * baseUnit));
+      ctx.font = `700 ${fontSize}px system-ui, -apple-system, sans-serif`;
+      ctx.textBaseline = "middle";
+      ctx.lineWidth = Math.max(2, fontSize * 0.16);
+      ctx.strokeStyle = "#101114";
+      ctx.strokeText(ann.text, tx, ty);
+      ctx.fillStyle = ann.color || "#F4F4F5";
+      ctx.fillText(ann.text, tx, ty);
+    }
+    ctx.restore();
+  }
 }
 
 export async function decodeImageSource(blob) {
@@ -177,6 +377,9 @@ export function drawTransformedToCanvas(source, srcWidth, srcHeight, canvas, sta
     applyBrightnessContrastPixels(pixels, state.brightness, state.contrast);
     tctx.putImageData(pixels, 0, 0);
   }
+
+  // Render annotations, privacy blur, and solid redaction identically at preview & full export res
+  renderAnnotationsToContext(tctx, tempCanvas.width, tempCanvas.height, state.annotations);
 
   ctx.clearRect(0, 0, targetW, targetH);
   ctx.drawImage(

@@ -9,14 +9,22 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 from fastapi import FastAPI, File, Form, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from shared.protocol.constants import APP_NAME, MAX_TEST_MESSAGE_LENGTH, PROTOCOL_VERSION
+from shared.protocol.constants import (
+    APP_NAME,
+    MAX_TEST_MESSAGE_LENGTH,
+    PROTOCOL_VERSION,
+    SUPPORTED_PROTOCOL_VERSIONS,
+)
+from windows.app.network.v2_router import create_v2_router
 from windows.app.security.certs import CertManager
+from windows.app.services.clipboard_sync import ClipboardSyncService
 from windows.app.security.device_store import DEVICE_COOKIE_NAME, DeviceRecord
 from windows.app.security.pairing import PairingCoordinator, PairingError
 from windows.app.services.transfer_coordinator import (
@@ -106,9 +114,11 @@ def create_app(
     coordinator: TransferCoordinator | None = None,
     pairing_coordinator: PairingCoordinator | None = None,
     cert_manager: CertManager | None = None,
+    clipboard_sync_service: ClipboardSyncService | None = None,
     require_auth: bool | None = None,
     is_https: bool = False,
     mobile_dir: Path | None = None,
+    on_offer_changed: Callable[[], None] | None = None,
 ) -> FastAPI:
     """Create and configure the SnapLink FastAPI receiver application."""
     resolved_mobile_dir = (mobile_dir or _default_mobile_dir()).resolve()
@@ -125,6 +135,18 @@ def create_app(
     )
     app.state.transfer_coordinator = transfer_coordinator
     app.state.pairing_coordinator = pairing_coordinator
+
+    app.include_router(
+        create_v2_router(
+            coordinator=transfer_coordinator,
+            pairing_coordinator=pairing_coordinator,
+            cert_manager=cert_manager,
+            clipboard_sync_service=clipboard_sync_service,
+            require_auth=auth_required,
+            is_https=is_https,
+            on_offer_changed=on_offer_changed,
+        )
+    )
 
     @app.middleware("http")
     async def attach_security_and_protocol_headers(request: Request, call_next):
@@ -290,7 +312,8 @@ def create_app(
                 )
 
             raw_cred, cred_source = _extract_credential(request)
-            if cred_source == "cookie" and request.headers.get("x-snaplink-protocol") != PROTOCOL_VERSION:
+            proto_hdr = request.headers.get("x-snaplink-protocol", "").strip()
+            if cred_source == "cookie" and proto_hdr not in SUPPORTED_PROTOCOL_VERSIONS:
                 return JSONResponse(
                     status_code=403,
                     content={
@@ -358,6 +381,7 @@ def create_app(
             capture_timestamp=capture_timestamp,
             edited=edited,
             device_id=authenticated_device.device_id if authenticated_device else None,
+            device_name=authenticated_device.name if authenticated_device else None,
         )
         result = await asyncio.to_thread(transfer_coordinator.process_transfer, raw_bytes, meta)
         return JSONResponse(status_code=result.http_status_code(), content=result.to_response_dict())
@@ -371,6 +395,28 @@ def create_app(
         app.mount("/js", StaticFiles(directory=str(js_dir)), name="mobile-js")
     if assets_dir.is_dir():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="mobile-assets")
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    async def serve_pwa_manifest():
+        manifest_path = resolved_mobile_dir / "manifest.webmanifest"
+        if not manifest_path.is_file():
+            return JSONResponse(status_code=404, content={"error": "Manifest not found."})
+        return FileResponse(
+            manifest_path,
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/sw.js", include_in_schema=False)
+    async def serve_service_worker():
+        sw_path = resolved_mobile_dir / "sw.js"
+        if not sw_path.is_file():
+            return JSONResponse(status_code=404, content={"error": "Service worker not found."})
+        return FileResponse(
+            sw_path,
+            media_type="application/javascript",
+            headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-store"},
+        )
 
     @app.get("/pair", include_in_schema=False)
     async def serve_pair_page():

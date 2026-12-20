@@ -174,3 +174,33 @@ def test_real_windows_clipboard_cf_dib_round_trip(tmp_path: Path) -> None:
     assert clip_img.size == (20, 40)
     r, g, b = clip_img.getpixel((10, 10))[:3]
     assert abs(r - 34) <= 6 and abs(g - 197) <= 6 and abs(b - 94) <= 6
+
+
+@pytest.mark.windows_clipboard
+@pytest.mark.skipif(sys.platform != "win32", reason="Real Windows clipboard test requires win32")
+def test_real_windows_clipboard_unicode_text_and_file_drop(tmp_path: Path) -> None:
+    import win32clipboard
+    import win32con
+
+    service = ClipboardService()
+
+    sample_text = "SnapLink Unicode 🚀\nSecond line — café"
+    service.copy_unicode_text(sample_text)
+    win32clipboard.OpenClipboard()
+    try:
+        assert bool(win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT)) is True
+        actual_text = win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT)
+    finally:
+        win32clipboard.CloseClipboard()
+    assert actual_text == sample_text
+
+    sample_file = tmp_path / "document.pdf"
+    sample_file.write_bytes(b"%PDF-1.4\n%test\n")
+    service.copy_file_drop([sample_file])
+    win32clipboard.OpenClipboard()
+    try:
+        assert bool(win32clipboard.IsClipboardFormatAvailable(win32con.CF_HDROP)) is True
+        dropped = win32clipboard.GetClipboardData(win32con.CF_HDROP)
+    finally:
+        win32clipboard.CloseClipboard()
+    assert tuple(Path(p).resolve() for p in dropped) == (sample_file.resolve(),)

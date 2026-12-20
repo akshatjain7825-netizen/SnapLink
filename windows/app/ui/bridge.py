@@ -30,6 +30,7 @@ class DesktopBridge(QObject):
     transfer_completed = Signal(object)
     pairing_requested = Signal(str, str, object)
     devices_changed = Signal()
+    outbound_changed = Signal()
 
     def emit_server_state(self, state: str, message: str) -> None:
         self.server_state_changed.emit(state, message)
@@ -39,6 +40,9 @@ class DesktopBridge(QObject):
 
     def emit_devices_changed(self) -> None:
         self.devices_changed.emit()
+
+    def emit_outbound_changed(self) -> None:
+        self.outbound_changed.emit()
 
     def request_pairing_approval(
         self,

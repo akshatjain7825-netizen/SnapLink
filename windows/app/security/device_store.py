@@ -15,6 +15,7 @@ from pathlib import Path
 
 from windows.app.config import get_app_data_dir
 from windows.app.security.dpapi import read_protected_file, write_protected_file
+from windows.app.storage.migrations import open_snaplink_db
 
 DEVICE_COOKIE_NAME = "snaplink_device"
 
@@ -143,25 +144,7 @@ class DeviceStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._hmac_key = hmac_key or load_or_create_hmac_key(self.db_path.parent / "certs" / "device_hmac.dpapi")
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        self._init_schema()
-
-    def _init_schema(self) -> None:
-        with self._lock, self._conn:
-            self._conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS devices (
-                    device_id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    token_hash TEXT NOT NULL,
-                    paired_at TEXT NOT NULL,
-                    last_seen_at TEXT,
-                    last_seen_ip TEXT,
-                    revoked_at TEXT
-                )
-                """
-            )
+        self._conn = open_snaplink_db(self.db_path)
 
     def _hash_secret(self, raw_secret: str) -> str:
         return hmac.new(self._hmac_key, raw_secret.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -240,6 +223,23 @@ class DeviceStore:
                 last_seen_ip=last_seen_ip,
                 revoked_at=row["revoked_at"],
             )
+
+    def get_device(self, device_id: str) -> DeviceRecord | None:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM devices WHERE device_id = ?",
+                (device_id,),
+            ).fetchone()
+        if r is None:
+            return None
+        return DeviceRecord(
+            device_id=r["device_id"],
+            name=r["name"],
+            paired_at=r["paired_at"],
+            last_seen_at=r["last_seen_at"],
+            last_seen_ip=r["last_seen_ip"],
+            revoked_at=r["revoked_at"],
+        )
 
     def list_devices(self, include_revoked: bool = True) -> list[DeviceRecord]:
         query = "SELECT * FROM devices"
