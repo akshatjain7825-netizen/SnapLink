@@ -45,6 +45,7 @@ from shared.protocol.constants import (
 from windows.app.clipboard.windows_clipboard import ClipboardError, ClipboardService
 from windows.app.config import AppSettings, ConfigStore, set_launch_at_login
 from windows.app.network.discovery import NetworkEndpoint, discover_local_endpoints
+from windows.app.network.usb_aoa_host import UsbAoaHost, UsbHostState, probe_direct_usb_capability
 from windows.app.notifications.tray_notifier import TrayNotifier
 from windows.app.security.certs import CertManager
 from windows.app.security.device_store import DeviceRecord
@@ -138,6 +139,7 @@ class MainWindow(QMainWindow):
         cert_manager: CertManager | None = None,
         clipboard_service: ClipboardService | None = None,
         clipboard_sync_service: ClipboardSyncService | None = None,
+        usb_aoa_host: UsbAoaHost | None = None,
     ) -> None:
         super().__init__()
         self._settings = settings
@@ -149,6 +151,7 @@ class MainWindow(QMainWindow):
         self._pairing_coordinator = pairing_coordinator
         self._cert_manager = cert_manager
         self._clipboard_service = clipboard_service or coordinator.clipboard_service
+        self._usb_aoa_host = usb_aoa_host
         self._recent_session_transfers: list[TransferResult] = []
         self._outbound_recipient_checks: dict[str, QCheckBox] = {}
         self._outbound_service = OutboundShareService(
@@ -211,6 +214,10 @@ class MainWindow(QMainWindow):
         )
         self._bridge.outbound_changed.connect(
             self._on_outbound_changed,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        self._bridge.usb_state_changed.connect(
+            self._on_usb_state_changed,
             Qt.ConnectionType.QueuedConnection,
         )
 
@@ -356,6 +363,11 @@ class MainWindow(QMainWindow):
         self._overview_interfaces_label.setProperty("class", "Muted")
         self._overview_interfaces_label.setWordWrap(True)
         net_layout.addWidget(self._overview_interfaces_label)
+
+        self._overview_usb_label = QLabel("Direct USB (AOA): Disabled")
+        self._overview_usb_label.setProperty("class", "Muted")
+        self._overview_usb_label.setWordWrap(True)
+        net_layout.addWidget(self._overview_usb_label)
 
         quick_row = QHBoxLayout()
         quick_send_file_btn = QPushButton("Send File to Phone...")
@@ -730,6 +742,33 @@ class MainWindow(QMainWindow):
         sync_form.addRow("Live state:", self._clip_sync_pause_btn)
         sync_layout.addLayout(sync_form)
 
+        usb_card, usb_layout = _make_card("Direct USB (AOA 2.0, No TCP/IP — Requires UsbDk or WinUSB)")
+        usb_form = QFormLayout()
+        usb_form.setSpacing(8)
+        self._direct_usb_chk = QCheckBox("Enable Direct USB AOA host listener (isolated from Wi-Fi/HTTPS)")
+        self._direct_usb_backend_combo = QComboBox()
+        self._direct_usb_backend_combo.addItem("Auto (UsbDk if installed, else WinUSB)", "auto")
+        self._direct_usb_backend_combo.addItem("WinUSB / libusb1", "winusb")
+        self._direct_usb_backend_combo.addItem("UsbDk (when installed)", "usbdk")
+        self._direct_usb_status_label = QLabel("Status: Disabled")
+        self._direct_usb_status_label.setProperty("class", "Mono")
+        self._direct_usb_status_label.setWordWrap(True)
+        self._direct_usb_diag_label = QLabel("")
+        self._direct_usb_diag_label.setProperty("class", "Muted")
+        self._direct_usb_diag_label.setWordWrap(True)
+        usb_btn_row = QHBoxLayout()
+        usb_probe_btn = QPushButton("Re-Probe USB (Read-Only)")
+        usb_probe_btn.setProperty("class", "SecondaryBtn")
+        usb_probe_btn.clicked.connect(self._probe_direct_usb_ui)
+        usb_btn_row.addWidget(usb_probe_btn)
+        usb_btn_row.addStretch(1)
+        usb_form.addRow("", self._direct_usb_chk)
+        usb_form.addRow("USB backend:", self._direct_usb_backend_combo)
+        usb_form.addRow("Live state:", self._direct_usb_status_label)
+        usb_form.addRow("Diagnostics:", self._direct_usb_diag_label)
+        usb_layout.addLayout(usb_form)
+        usb_layout.addLayout(usb_btn_row)
+
         sc_card, sc_layout = _make_card("Keyboard Shortcuts (App-Scoped & Optional Global Hotkeys)")
         sc_form = QFormLayout()
         sc_form.setSpacing(8)
@@ -744,6 +783,7 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(card)
         layout.addWidget(sync_card)
+        layout.addWidget(usb_card)
         layout.addWidget(sc_card)
         layout.addStretch(1)
         scroll.setWidget(inner)
@@ -1167,6 +1207,10 @@ class MainWindow(QMainWindow):
         cdev_idx = self._clip_sync_device_combo.findData(self._settings.clipboard_sync_device_id)
         if cdev_idx >= 0:
             self._clip_sync_device_combo.setCurrentIndex(cdev_idx)
+        self._direct_usb_chk.setChecked(self._settings.direct_usb_enabled)
+        ub_idx = self._direct_usb_backend_combo.findData(self._settings.direct_usb_backend)
+        if ub_idx >= 0:
+            self._direct_usb_backend_combo.setCurrentIndex(ub_idx)
         self._global_hotkeys_chk.setChecked(self._settings.global_hotkeys_enabled)
         for key, inp in self._shortcut_inputs.items():
             inp.setText(self._settings.shortcuts.get(key, DEFAULT_SHORTCUTS.get(key, "")))
@@ -1223,6 +1267,8 @@ class MainWindow(QMainWindow):
             clipboard_sync_direction=str(self._clip_sync_dir_combo.currentData() or "both"),
             clipboard_sync_device_id=str(self._clip_sync_device_combo.currentData() or ""),
             clipboard_sync_images=self._settings.clipboard_sync_images,
+            direct_usb_enabled=self._direct_usb_chk.isChecked(),
+            direct_usb_backend=str(self._direct_usb_backend_combo.currentData() or "auto"),
             global_hotkeys_enabled=self._global_hotkeys_chk.isChecked(),
             shortcuts=validated_shortcuts,
         )
@@ -1248,6 +1294,7 @@ class MainWindow(QMainWindow):
         if new_settings.launch_at_login != old_autostart:
             set_launch_at_login(new_settings.launch_at_login)
 
+        self._apply_direct_usb_settings(new_settings)
         self.refresh_network_info()
         self.regenerate_pairing_qr()
 
@@ -1642,6 +1689,53 @@ class MainWindow(QMainWindow):
             f"{APP_NAME} — Clipboard Sync",
             "Clipboard sync paused." if paused else "Clipboard sync resumed.",
         )
+
+    def _apply_direct_usb_settings(self, settings: AppSettings) -> None:
+        """Start, reconfigure, or stop UsbAoaHost without affecting Wi-Fi/HTTPS/PWA/clipboard."""
+        host = self._usb_aoa_host
+        if host is None:
+            self._probe_direct_usb_ui()
+            return
+        try:
+            old_mode = host.backend_mode
+            host.set_backend_mode(settings.direct_usb_backend)
+            if settings.direct_usb_enabled:
+                if host.is_running and old_mode != settings.direct_usb_backend:
+                    host.stop()
+                host.start_background(attempt_switch=True)
+            else:
+                host.stop()
+        except Exception as exc:
+            logger.warning("Direct USB toggle failed (LAN/HTTPS unaffected): %s", exc)
+            self._direct_usb_diag_label.setText(f"USB error: {exc}")
+
+    def _on_usb_state_changed(self, state: object) -> None:
+        if not isinstance(state, UsbHostState):
+            return
+        summary = f"Direct USB (AOA): {state.status.capitalize()} — {state.message}"
+        self._overview_usb_label.setText(summary)
+        auth_txt = f" | Auth: {state.authenticated_device}" if state.authenticated_device else ""
+        self._direct_usb_status_label.setText(f"{state.status}{auth_txt}")
+        detail = state.message
+        if state.backend_source:
+            detail += f" [{state.backend_source}]"
+        if state.last_error and state.last_error not in detail:
+            detail += f" (Last error: {state.last_error})"
+        self._direct_usb_diag_label.setText(detail)
+
+    def _probe_direct_usb_ui(self) -> None:
+        mode = str(self._direct_usb_backend_combo.currentData() or self._settings.direct_usb_backend)
+        try:
+            cap = probe_direct_usb_capability(backend_mode=mode)
+            self._direct_usb_status_label.setText(
+                f"{cap.status} | backend={cap.backend_source or 'none'} | UsbDk={'yes' if cap.usbdk_detected else 'no'}"
+            )
+            self._direct_usb_diag_label.setText(cap.reason)
+            self._overview_usb_label.setText(
+                f"Direct USB (AOA): {'Ready' if cap.available else cap.status} — {cap.reason}"
+            )
+        except Exception as exc:
+            self._direct_usb_diag_label.setText(f"Probe failed: {exc}")
 
     def _shortcut_copy_latest(self) -> None:
         records = self._history_service.search(limit=1)

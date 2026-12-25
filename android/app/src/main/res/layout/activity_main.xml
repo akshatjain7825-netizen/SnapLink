@@ -1,62 +1,165 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root_scroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#101114"
-    android:orientation="vertical"
-    android:padding="20dp">
+    android:fillViewport="true">
 
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="SnapLink Native Companion"
-        android:textColor="#F4F4F5"
-        android:textSize="20sp"
-        android:textStyle="bold" />
-
-    <TextView
-        android:id="@+id/tv_lan_status"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:text="LAN NSD: Initializing..."
-        android:textColor="#A1A1AA" />
+        android:orientation="vertical"
+        android:padding="20dp">
 
-    <TextView
-        android:id="@+id/tv_usb_status"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:text="Direct USB (AOA): Disconnected"
-        android:textColor="#A1A1AA" />
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="SnapLink Native Companion"
+            android:textColor="#F4F4F5"
+            android:textSize="21sp"
+            android:textStyle="bold" />
 
-    <Button
-        android:id="@+id/btn_connect_usb"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:text="Connect Direct USB (No TCP/IP)" />
+        <TextView
+            android:id="@+id/tv_lan_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="LAN NSD: Initializing..."
+            android:textColor="#A1A1AA" />
 
-    <EditText
-        android:id="@+id/et_usb_text"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:hint="Text to send over USB"
-        android:textColor="#F4F4F5"
-        android:textColorHint="#A1A1AA" />
+        <TextView
+            android:id="@+id/tv_pairing_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="Pairing: Not paired"
+            android:textColor="#E4E4E7"
+            android:textStyle="bold" />
 
-    <Button
-        android:id="@+id/btn_send_text_usb"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="Send Text Over Direct USB" />
+        <TextView
+            android:id="@+id/tv_ca_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="Pinned CA: None (import SnapLink-CA.crt from Windows Settings)"
+            android:textColor="#A1A1AA"
+            android:textSize="12sp" />
 
-    <Button
-        android:id="@+id/btn_pick_image_usb"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="Send Image Over Direct USB" />
-</LinearLayout>
+        <Button
+            android:id="@+id/btn_import_ca"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Import Windows CA Certificate (.crt)" />
+
+        <EditText
+            android:id="@+id/et_pair_url"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:hint="Paste HTTPS QR URL (https://ip:port/pair?token=...)"
+            android:inputType="textUri"
+            android:textColor="#F4F4F5"
+            android:textColorHint="#A1A1AA" />
+
+        <EditText
+            android:id="@+id/et_device_name"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:hint="Device name (e.g., Xiaomi 14 Civi)"
+            android:textColor="#F4F4F5"
+            android:textColorHint="#A1A1AA" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btn_pair_https"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Pair via HTTPS" />
+
+            <Button
+                android:id="@+id/btn_unpair"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="Unpair" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="16dp"
+            android:layout_marginBottom="12dp"
+            android:background="#27272A" />
+
+        <TextView
+            android:id="@+id/tv_usb_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Direct USB (AOA): Disconnected"
+            android:textColor="#A1A1AA" />
+
+        <ProgressBar
+            android:id="@+id/pb_usb_progress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:max="100"
+            android:progress="0"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/btn_connect_usb"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Connect Direct USB (No TCP/IP)" />
+
+        <EditText
+            android:id="@+id/et_usb_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:hint="Text to send over USB"
+            android:textColor="#F4F4F5"
+            android:textColorHint="#A1A1AA" />
+
+        <Button
+            android:id="@+id/btn_send_text_usb"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Send Text Over Direct USB" />
+
+        <Button
+            android:id="@+id/btn_pick_image_usb"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Send Original Photo (Chunked SLU2)" />
+
+        <Button
+            android:id="@+id/btn_pick_file_usb"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Send Any File (Chunked SLU2)" />
+
+        <Button
+            android:id="@+id/btn_cancel_usb"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Cancel Active Transfer"
+            android:visibility="gone" />
+    </LinearLayout>
+</ScrollView>

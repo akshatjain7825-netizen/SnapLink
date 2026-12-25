@@ -60,6 +60,8 @@ class AppSettings:
     clipboard_sync_direction: str = "both"  # "phone_to_pc" | "pc_to_phone" | "both"
     clipboard_sync_device_id: str = ""
     clipboard_sync_images: bool = False
+    direct_usb_enabled: bool = False
+    direct_usb_backend: str = "auto"  # "auto" | "winusb" | "usbdk"
     global_hotkeys_enabled: bool = False
     shortcuts: dict[str, str] = field(
         default_factory=lambda: {
@@ -83,6 +85,8 @@ class AppSettings:
         if self.clipboard_sync_direction not in {"phone_to_pc", "pc_to_phone", "both"}:
             self.clipboard_sync_direction = "both"
         self.clipboard_sync_device_id = (self.clipboard_sync_device_id or "").strip()
+        if self.direct_usb_backend not in {"auto", "winusb", "usbdk"}:
+            self.direct_usb_backend = "auto"
         self.bind_interface = (self.bind_interface or "0.0.0.0").strip() or "0.0.0.0"
         if self.smart_folder_mode not in SMART_FOLDER_MODES:
             self.smart_folder_mode = "flat"
@@ -146,6 +150,8 @@ class ConfigStore:
                 clipboard_sync_direction=str(raw.get("clipboard_sync_direction", "both")),
                 clipboard_sync_device_id=str(raw.get("clipboard_sync_device_id", "")),
                 clipboard_sync_images=bool(raw.get("clipboard_sync_images", False)),
+                direct_usb_enabled=bool(raw.get("direct_usb_enabled", False)),
+                direct_usb_backend=str(raw.get("direct_usb_backend", "auto")),
                 global_hotkeys_enabled=bool(raw.get("global_hotkeys_enabled", False)),
                 shortcuts=(
                     {str(k): str(v) for k, v in raw["shortcuts"].items()}

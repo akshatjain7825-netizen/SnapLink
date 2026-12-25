@@ -31,6 +31,7 @@ class DesktopBridge(QObject):
     pairing_requested = Signal(str, str, object)
     devices_changed = Signal()
     outbound_changed = Signal()
+    usb_state_changed = Signal(object)
 
     def emit_server_state(self, state: str, message: str) -> None:
         self.server_state_changed.emit(state, message)
@@ -43,6 +44,9 @@ class DesktopBridge(QObject):
 
     def emit_outbound_changed(self) -> None:
         self.outbound_changed.emit()
+
+    def emit_usb_state(self, state: object) -> None:
+        self.usb_state_changed.emit(state)
 
     def request_pairing_approval(
         self,

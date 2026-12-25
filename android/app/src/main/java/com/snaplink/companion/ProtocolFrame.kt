@@ -14,6 +14,7 @@ object ProtocolFrame {
     const val VERSION: Int = 2
     const val MAX_META_BYTES: Int = 64 * 1024
     const val MAX_PAYLOAD_BYTES: Int = 2 * 1024 * 1024
+    const val DEFAULT_CHUNK_BYTES: Int = 512 * 1024
 
     const val MSG_HELLO: Int = 0x01
     const val MSG_HELLO_ACK: Int = 0x02
@@ -23,6 +24,11 @@ object ProtocolFrame {
     const val MSG_SEND_FILE_CHUNK: Int = 0x11
     const val MSG_SEND_TEXT: Int = 0x12
     const val MSG_TRANSFER_ACK: Int = 0x13
+    const val MSG_CANCEL: Int = 0x14
+    const val MSG_UPLOAD_INIT: Int = 0x15
+    const val MSG_UPLOAD_ACK: Int = 0x16
+    const val MSG_UPLOAD_COMMIT: Int = 0x17
+    const val MSG_UPLOAD_STATUS: Int = 0x18
     const val MSG_ERROR: Int = 0x7F
 
     data class Frame(

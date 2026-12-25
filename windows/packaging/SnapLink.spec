@@ -2,16 +2,26 @@
 """PyInstaller --onedir build specification for SnapLink (Windows 11)."""
 
 from pathlib import Path
+from PyInstaller.utils.hooks import collect_dynamic_libs
 
 ROOT_DIR = Path(SPECPATH).resolve().parents[1]
 MAIN_SCRIPT = ROOT_DIR / "windows" / "app" / "main.py"
 MOBILE_DIR = ROOT_DIR / "mobile"
 ICON_PATH = ROOT_DIR / "windows" / "resources" / "snaplink.ico"
 
+# Explicitly bundle libusb-1.0.dll into libusb_package/ so libusb_package.get_libusb1_backend()
+# and frozen_libusb_finder() both resolve it reliably inside --onedir builds.
+try:
+    LIBUSB_BINARIES = collect_dynamic_libs("libusb_package", destdir="libusb_package")
+except Exception:
+    LIBUSB_BINARIES = []
+
 a = Analysis(
     [str(MAIN_SCRIPT)],
     pathex=[str(ROOT_DIR)],
-    binaries=[],
+    binaries=[
+        *LIBUSB_BINARIES,
+    ],
     datas=[
         (str(MOBILE_DIR), "mobile"),
     ],
@@ -21,6 +31,13 @@ a = Analysis(
         "win32crypt",
         "win32api",
         "pywintypes",
+        "usb",
+        "usb.core",
+        "usb.util",
+        "usb.backend",
+        "usb.backend.libusb1",
+        "libusb_package",
+        "importlib_resources",
         "uvicorn.logging",
         "uvicorn.loops",
         "uvicorn.loops.auto",

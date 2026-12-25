@@ -12,6 +12,8 @@ from windows.app.clipboard.windows_clipboard import ClipboardService
 from windows.app.config import ConfigStore, get_app_data_dir, setup_logging
 from windows.app.network.discovery import discover_local_endpoints
 from windows.app.network.server import create_app
+from windows.app.network.usb_adapter import UsbSessionAdapter
+from windows.app.network.usb_aoa_host import UsbAoaHost
 from windows.app.security.certs import CertManager
 from windows.app.security.device_store import DeviceStore
 from windows.app.security.pairing import PairingCoordinator
@@ -94,6 +96,25 @@ def main() -> int:
         on_state_changed=bridge.emit_server_state,
     )
 
+    usb_host_ref: list[UsbAoaHost] = []
+
+    def _on_usb_auth_changed(device) -> None:
+        if usb_host_ref:
+            label = f"{device.name} ({device.device_id})" if device is not None else None
+            usb_host_ref[0].set_authenticated_device(label)
+
+    usb_adapter = UsbSessionAdapter(
+        coordinator=coordinator,
+        device_store=device_store,
+        on_auth_changed=_on_usb_auth_changed,
+    )
+    usb_aoa_host = UsbAoaHost(
+        adapter=usb_adapter,
+        backend_mode=settings.direct_usb_backend,
+        on_state_changed=bridge.emit_usb_state,
+    )
+    usb_host_ref.append(usb_aoa_host)
+
     window = MainWindow(
         settings=settings,
         config_store=config_store,
@@ -105,8 +126,10 @@ def main() -> int:
         cert_manager=cert_manager,
         clipboard_service=clipboard,
         clipboard_sync_service=clipboard_sync,
+        usb_aoa_host=usb_aoa_host,
     )
     window_ref.append(window)
+    app.aboutToQuit.connect(usb_aoa_host.stop)
     app.aboutToQuit.connect(server_manager.stop)
     app.aboutToQuit.connect(device_store.close)
     app.aboutToQuit.connect(transfer_registry.close)
@@ -124,6 +147,12 @@ def main() -> int:
         ok, msg = server_manager.start(settings.bind_interface, settings.port, **ssl_kwargs)
         if not ok:
             logger.warning("Auto-start failed: %s", msg)
+
+    if settings.direct_usb_enabled:
+        try:
+            usb_aoa_host.start_background(attempt_switch=True)
+        except Exception as exc:
+            logger.warning("Direct USB host failed to start (LAN/HTTPS unaffected): %s", exc)
 
     return app.exec()
 

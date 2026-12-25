@@ -11,9 +11,18 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Encrypts paired SnapLink device credentials at rest using AndroidKeyStore AES-GCM.
+ * Encrypts paired SnapLink device credentials at rest using AndroidKeyStore AES-256-GCM,
+ * and stores non-secret receiver metadata (CA cert, fingerprint, device ID/name, endpoint).
  */
 class CredentialKeyStore(context: Context) {
+    data class PairingMetadata(
+        val deviceId: String,
+        val deviceName: String,
+        val serverName: String,
+        val baseUrl: String,
+        val caFingerprintSha256: String,
+    )
+
     private val prefs = context.getSharedPreferences("snaplink_companion_secure", Context.MODE_PRIVATE)
     private val alias = "snaplink_device_cred_key"
 
@@ -61,7 +70,50 @@ class CredentialKeyStore(context: Context) {
         }
     }
 
+    fun savePinnedCaPem(pem: String, fingerprintSha256: String) {
+        prefs.edit()
+            .putString("pinned_ca_pem", pem.trim())
+            .putString("pinned_ca_fp", fingerprintSha256.trim())
+            .apply()
+    }
+
+    fun loadPinnedCaPem(): String? = prefs.getString("pinned_ca_pem", null)?.takeIf { it.isNotBlank() }
+
+    fun loadPinnedCaFingerprint(): String? = prefs.getString("pinned_ca_fp", null)?.takeIf { it.isNotBlank() }
+
+    fun savePairingMetadata(meta: PairingMetadata) {
+        prefs.edit()
+            .putString("device_id", meta.deviceId)
+            .putString("device_name", meta.deviceName)
+            .putString("server_name", meta.serverName)
+            .putString("base_url", meta.baseUrl)
+            .putString("pinned_ca_fp", meta.caFingerprintSha256)
+            .apply()
+    }
+
+    fun loadPairingMetadata(): PairingMetadata? {
+        val id = prefs.getString("device_id", null) ?: return null
+        return PairingMetadata(
+            deviceId = id,
+            deviceName = prefs.getString("device_name", "Android Phone") ?: "Android Phone",
+            serverName = prefs.getString("server_name", "") ?: "",
+            baseUrl = prefs.getString("base_url", "") ?: "",
+            caFingerprintSha256 = prefs.getString("pinned_ca_fp", "") ?: "",
+        )
+    }
+
     fun clearCredential() {
-        prefs.edit().remove("cred_iv").remove("cred_ct").apply()
+        prefs.edit()
+            .remove("cred_iv")
+            .remove("cred_ct")
+            .remove("device_id")
+            .remove("device_name")
+            .remove("server_name")
+            .remove("base_url")
+            .apply()
+    }
+
+    fun clearAll() {
+        prefs.edit().clear().apply()
     }
 }
