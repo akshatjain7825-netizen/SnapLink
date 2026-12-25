@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#101114"
+    android:orientation="vertical"
+    android:padding="20dp">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="SnapLink Native Companion"
+        android:textColor="#F4F4F5"
+        android:textSize="20sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/tv_lan_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:text="LAN NSD: Initializing..."
+        android:textColor="#A1A1AA" />
+
+    <TextView
+        android:id="@+id/tv_usb_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:text="Direct USB (AOA): Disconnected"
+        android:textColor="#A1A1AA" />
+
+    <Button
+        android:id="@+id/btn_connect_usb"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:text="Connect Direct USB (No TCP/IP)" />
+
+    <EditText
+        android:id="@+id/et_usb_text"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:hint="Text to send over USB"
+        android:textColor="#F4F4F5"
+        android:textColorHint="#A1A1AA" />
+
+    <Button
+        android:id="@+id/btn_send_text_usb"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Send Text Over Direct USB" />
+
+    <Button
+        android:id="@+id/btn_pick_image_usb"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Send Image Over Direct USB" />
+</LinearLayout>

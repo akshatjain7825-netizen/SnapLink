@@ -27,8 +27,19 @@ dist/
 logs/
 certs/
 received_photos/
+.snaplink_staging/
+ocr_temp/
+*.tmp
 .env
 .env.*
+
+# Android / Gradle Build Outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+*.aab
 
 # OS & Editor Files
 .DS_Store

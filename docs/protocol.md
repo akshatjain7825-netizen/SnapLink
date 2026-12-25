@@ -43,3 +43,51 @@ Uses `multipart/form-data` with raw binary bytes (no Base64 encoding).
 
 ### Concurrent Device Ordering Rule
 Multiple paired devices may upload concurrently up to the configured semaphore limit (`4`). Disk validation and atomic saves execute concurrently with unique timestamped filenames, while Windows clipboard updates are strictly serialized behind a single lock (`ClipboardService._lock`). Under simultaneous transfers, **commit-completion ordering** applies: whichever transfer completes its serialized clipboard write last defines the active clipboard photograph.
+
+---
+
+## 3. Protocol v2.0 Extensions (`/api/v2/*`)
+
+Protocol `2.0` preserves all `/api/v1/*` endpoints and adds `X-SnapLink-Protocol: 2.0` (while `/api/v1/transfers` accepts both `"1.0"` and `"2.0"` headers).
+
+### Capability Negotiation & Discovery
+- `GET /api/v2/capabilities` — Reports API version, supported protocol versions (`1.0`, `2.0`), limits, feature flags, and honest `direct_usb_status`.
+- `GET /api/v2/discovery` (authenticated) — Returns hostname, `<host>.local`, `_snaplink._tcp.local.` mDNS service type, CA SHA-256 fingerprint, and active LAN URLs.
+
+### Typed Transfers, Batches & Idempotency
+Idempotency is persisted in SQLite (`transfers`) scoped by `(device_id, transfer_id, direction)` and verified against payload SHA-256 / file existence.
+- `POST /api/v2/transfers/image` — Image transfer with optional `batch_id` and `skip_clipboard`.
+- `POST /api/v2/transfers/file` — Streamed universal file upload into `.snaplink_stage_*` with smart-folder routing (`flat`, `by_date`, `by_type`, `by_device`, `by_date_type`, `by_device_date`), ADS/traversal sanitization, and configurable executable policy (`warn` / `deny`).
+- `POST /api/v2/transfers/text` — UTF-8 plain text / inert link transfer (`CF_UNICODETEXT`, optional `.txt` save, privacy-safe metadata-only default).
+- `POST /api/v2/batches`, `GET /api/v2/batches/{batch_id}`, `POST /api/v2/batches/{batch_id}/complete`, `POST /api/v2/batches/{batch_id}/cancel`.
+
+### Resumable Chunked Uploads (`upload_sessions`)
+- `POST /api/v2/uploads/sessions` — Create or resume active session (`acknowledged_offset`, `chunk_size`), or return `already_completed` if committed.
+- `GET /api/v2/uploads/sessions/{session_id}` — Query reconciled disk checkpoint.
+- `PUT /api/v2/uploads/sessions/{session_id}/chunks` — Bounded binary body (`X-Chunk-Offset`, optional `X-Chunk-Sha256`), idempotent on exact replay, `409` with `expected_offset` on mismatch.
+- `POST /api/v2/uploads/sessions/{session_id}/finalize` — Streamed SHA-256 verification and atomic commit.
+- `DELETE /api/v2/uploads/sessions/{session_id}` / `POST .../cancel` — Cancels session and removes staging `.part`.
+
+### Bidirectional Inbox & Device-Scoped History
+- `GET /api/v2/inbox/offers` — Device-scoped list of active Laptop → Phone offers.
+- `GET /api/v2/inbox/offers/{offer_id}/download` — Authenticated streaming download with HTTP byte `Range` (`206` / `416`), `Accept-Ranges: bytes`, `Content-Disposition`, and source integrity verification (`source_missing`, `source_changed`).
+- `POST /api/v2/inbox/offers/{offer_id}/ack` — Separates `downloaded`, `acknowledged`, and `declined`.
+- `GET /api/v2/history` / `DELETE /api/v2/history/{transfer_id}` — Device-scoped searchable history (`direction`, `kind`, `q`, pagination). Remote delete removes metadata only.
+
+### Document Studio
+- `POST /api/v2/studio/scan` — Optional server perspective homography warp + `color`/`enhanced`/`grayscale`/`bw` enhancement.
+- `GET /api/v2/studio/ocr/status`, `POST /api/v2/studio/ocr` — Local offline OCR (Tesseract or Windows 11 `Windows.Media.Ocr`) with explicit missing-language instructions.
+- `POST /api/v2/studio/pdf` — Ordered multi-page PDF creation (`fit`, `a4`, `letter`, per-page rotations) with atomic storage & idempotency.
+- `POST /api/v2/studio/barcode` — Pure-Python offline QR (v1–10), Code 128, and EAN-13/UPC-A fallback decoder.
+
+### Opt-In Clipboard Sync
+- `GET /api/v2/clipboard/latest`, `POST /api/v2/clipboard/push` — Disabled by default, restricted to a single selected paired device, with SHA-256 loop/echo suppression and immediate revocation disable.
+
+---
+
+## 4. Direct USB Binary Frame Protocol (`SLU2`)
+
+Defined in `windows/app/network/usb_protocol.py` and `android/.../ProtocolFrame.kt`:
+- **24-byte big-endian header:** `magic("SLU2", 4B)` | `version(2, 1B)` | `msg_type(1B)` | `flags(2B)` | `seq_id(4B)` | `meta_len(4B)` | `payload_len(4B)` | `crc32(4B over meta+payload)`.
+- **Bounds:** `MAX_USB_META_BYTES = 64 KiB`, `MAX_USB_PAYLOAD_BYTES = 2 MiB`.
+- **Messages:** `HELLO (0x01)`, `HELLO_ACK (0x02)`, `PING (0x03)`, `PONG (0x04)`, `SEND_IMAGE (0x10)`, `SEND_FILE_CHUNK (0x11)`, `SEND_TEXT (0x12)`, `TRANSFER_ACK (0x13)`, `CANCEL (0x14)`, `ERROR (0x7F)`.
