@@ -14,7 +14,7 @@ SnapLink v2.0 extends the v1.0 local-first camera-to-clipboard utility into a mu
 | PWA Install & Reconnect | Yes (static shell cache only) | N/A | Origin-scoped per network IP |
 | Discovery (mDNS `_snaplink._tcp`) | Windows advertises; PWA reads `/api/v2/discovery` | `NsdManager` implemented (uncompiled) | Browsers cannot browse raw UDP mDNS |
 | Clipboard Sync | Foreground gesture / Chrome permission | Foreground Android 10+ rules | Off by default, single selected peer |
-| Direct USB AOA (No TCP/IP) | **Blocked (OS limit)** | **Blocked** (SDK & WinUSB driver setup pending) | USB Tethering over TCP works today |
+| Direct USB AOA (No TCP/IP) | **Deferred** | **Deferred** (removed from `v2`; tag `checkpoint/v2-before-usb-removal`) | USB Tethering over HTTPS remains supported |
 
 ---
 
@@ -41,6 +41,6 @@ All runtime state lives in `%LOCALAPPDATA%\SnapLink\snaplink.db` (separate from 
 
 ## 4. Known Platform & Security Constraints
 - **HTTPS Origin Isolation:** Mobile browsers bind `HttpOnly` session cookies and PWA storage per `https://<ip>:<port>` origin. When switching between Home Wi-Fi, Hotspot, and USB Tethering, scan the updated QR code on Windows Overview to authenticate the new origin.
-- **Direct USB (AOA) Prerequisites:** Direct USB without TCP/IP is blocked until **Android Studio / Android SDK** (to compile `android/`) and **`pyusb` + `libusb`/WinUSB** binding for the phone's Google AOA accessory PID (`0x18D1:0x2D00`–`0x2D01`) are explicitly installed and verified on hardware.
+- **Direct USB (AOA) Status:** Deferred and removed from active `v2` (no WinUSB/UsbDk drivers required). Recoverable at Git tag `checkpoint/v2-before-usb-removal`. USB Tethering over ordinary HTTPS continues to work normally.
 - **Offline OCR Languages:** Windows 11 built-in `Windows.Media.Ocr` currently runs offline with `en-US` and `en-GB`; additional languages (e.g., Hindi) require installing a Windows OCR language pack or open-source Tesseract `.traineddata`.
 - **Unsigned Executables:** Personal-use PyInstaller builds (`SnapLink.exe`) are unsigned and may show a Windows SmartScreen prompt on first launch; do not disable OS security features.

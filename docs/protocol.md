@@ -85,9 +85,14 @@ Idempotency is persisted in SQLite (`transfers`) scoped by `(device_id, transfer
 
 ---
 
-## 4. Direct USB Binary Frame Protocol (`SLU2`)
+## 4. QR-Assisted HTTPS Trust Bootstrapping (v2.0)
 
-Defined in `windows/app/network/usb_protocol.py` and `android/.../ProtocolFrame.kt`:
-- **24-byte big-endian header:** `magic("SLU2", 4B)` | `version(2, 1B)` | `msg_type(1B)` | `flags(2B)` | `seq_id(4B)` | `meta_len(4B)` | `payload_len(4B)` | `crc32(4B over meta+payload)`.
-- **Bounds:** `MAX_USB_META_BYTES = 64 KiB`, `MAX_USB_PAYLOAD_BYTES = 2 MiB`.
-- **Messages:** `HELLO (0x01)`, `HELLO_ACK (0x02)`, `PING (0x03)`, `PONG (0x04)`, `SEND_IMAGE (0x10)`, `SEND_FILE_CHUNK (0x11)`, `SEND_TEXT (0x12)`, `TRANSFER_ACK (0x13)`, `CANCEL (0x14)`, `ERROR (0x7F)`.
+Pairing QR codes remain backward-compatible with browser/PWA clients while adding optional trust-bootstrap parameters for the native Android app:
+
+```text
+https://<host>:<port>/pair?token=<single_use_token>&v=2&name=<laptop_name>&fp=<ca_sha256_hex>&lfp=<leaf_sha256_hex>
+```
+
+- Browser/PWA opens `/pair?token=...` and ignores extra query parameters.
+- Native Android pins the TLS handshake to `lfp` (active leaf cert SHA-256) before downloading `/api/v1/ca.crt`, verifies `SHA-256(ca.crt) == fp`, stores the CA PEM + encrypted credential in AndroidKeyStore AES-256-GCM, and keeps strict CA + hostname verification enabled on all subsequent requests.
+- Direct USB (`SLU2`) is deferred and removed from active `v2` (recoverable at Git tag `checkpoint/v2-before-usb-removal`). USB Tethering uses ordinary HTTPS over TCP/IP.

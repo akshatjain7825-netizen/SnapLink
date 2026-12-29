@@ -34,9 +34,9 @@
 | `tests/integration/test_v2_pwa_and_discovery.py` | PWA manifest/SW shell rules, authenticated `/api/v2/discovery`, DNS-SD mDNS response | Passed (3/3) |
 | `tests/integration/test_v2_resumable_uploads.py` | `.part` chunk resume across restart, conflict, ownership/revocation, quota & expiry | Passed (4/4) |
 | `tests/integration/test_v2_clipboard_sync_and_shortcuts.py` | Peer-scoped opt-in clipboard sync loop suppression & global/local shortcut validation | Passed (2/2) |
-| `tests/integration/test_v2_usb_protocol_and_adapter.py` | `SLU2` framing, `UsbSessionAdapter` transfer/idempotency, honest missing-tooling probe | Passed (3/3) |
+| `android/.../QrPairingPayloadTest.kt` | QR trust-bootstrap parsing, HTTPS enforcement, fingerprint formatting | JVM Unit Tests |
 
-**Total Automated:** **80 passed, 0 failed** (`78` unit/integration tests in sandbox + `2` live interactive-session `windows_clipboard` tests: `CF_DIB`, `CF_UNICODETEXT`, and `CF_HDROP`).
+**Latest Python Suite (`v2` post-USB removal):** **78 passed, 0 failed** (unit + integration tests including QR bootstrap metadata and obsolete `config.json` backward compatibility).
 
 ---
 
@@ -53,13 +53,7 @@ Executed on `2026-12-25` via `.\.venv\Scripts\python.exe .\scripts\benchmark_rec
 
 ---
 
-## 3. Packaged Standalone Smoke Test (`SnapLink.exe`)
+## 3. Deferred & Manual Physical-Device Checks
 
-Built via `.\scripts\build_windows.ps1` (`PyInstaller 6.22.3`, `--onedir`) producing `dist\SnapLink\SnapLink.exe` (`8,696,994` bytes) with bundled `mobile\manifest.webmanifest`. Launching `SnapLink.exe` directly on Windows 11 bound HTTPS on `0.0.0.0:5050` and returned **HTTP 200** from `https://127.0.0.1:5050/api/v2/capabilities` (`api_version: "2.0"`, `direct_usb: false`).
-
----
-
-## 4. Blocked & Manual Physical-Device Checks
-
-- **Direct USB (AOA) Hardware & APK Build (`BLOCKED`):** Android Studio / Android SDK, `gradle`, `adb`, `pyusb`, and `libusb`/WinUSB drivers are not installed on this workstation and no Android phone was bound via WinUSB; live phone-over-AOA verification awaits SDK + hardware tooling.
-- **Physical Android Phone Checks (`tests/manual/`):** Live camera capture, PWA install, physical Wi-Fi/Hotspot/USB tethering switching, MS Paint `Ctrl+V`, and global hotkey UX remain owner-executed on target hardware (see [ACCEPTANCE_CHECKLIST_v2.md](ACCEPTANCE_CHECKLIST_v2.md)).
+- **Direct USB (AOA):** Deferred and removed from active `v2` (recoverable at Git tag `checkpoint/v2-before-usb-removal`). USB Tethering over ordinary HTTPS remains supported.
+- **Physical Android Phone Checks:** Live QR pairing scan, CameraX capture, offline ML Kit OCR, PDF creation, annotation blur flattening, Wi-Fi/Hotspot/USB tethering switching, and real phone-to-laptop transfer timings remain owner-executed on target hardware (see [ACCEPTANCE_CHECKLIST_v2.md](ACCEPTANCE_CHECKLIST_v2.md)).

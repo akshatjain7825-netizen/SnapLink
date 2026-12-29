@@ -1,20 +1,35 @@
 # Third-Party Licenses & Redistribution Notices
 
-SnapLink itself is licensed under the **MIT License** ([LICENSE](../LICENSE)).  
-All runtime, testing, and packaging dependencies are free and open source:
+SnapLink is licensed under the **MIT License** ([LICENSE](../LICENSE)).  
+All runtime, testing, and packaging dependencies are free to use (no paid APIs or cloud subscriptions required).
 
-| Dependency | Version (Tested) | License | Redistribution / Compliance Notes |
-| :--- | :--- | :--- | :--- |
-| **PySide6** (`PySide6_Essentials`, `PySide6_Addons`, `shiboken6`) | `6.12.1` | **LGPLv3** / GPLv3 | Packaged via PyInstaller `--onedir` so Qt shared libraries (`.dll`/`.pyd`) remain dynamically linked and user-replaceable as required by LGPLv3. |
-| **FastAPI** | `0.168.3` | MIT | Permissive; retain copyright notice. |
-| **Starlette** | `1.10.0` | BSD-3-Clause | Permissive; retain copyright notice. |
-| **Pydantic** / `pydantic-core` | `2.14.4` / `2.50.5` | MIT | Permissive. |
-| **Uvicorn** | `0.58.0` | BSD-3-Clause | Permissive. |
-| **python-multipart** | `0.0.36` | Apache-2.0 | Permissive; retain Apache-2.0 notice. |
-| **Pillow** | `12.3.0` | HPND (MIT-CNRI) | Permissive. |
-| **pywin32** | `312` | PSF | Permissive. |
-| **cryptography** | `47.0.0` | Apache-2.0 / BSD-3-Clause | Permissive. |
-| **qrcode** | `8.3.1` | BSD-3-Clause | Permissive. |
-| **psutil** | `7.2.2` | BSD-3-Clause | Permissive. |
-| **PyInstaller** *(build tool)* | Installed in `.venv` | **GPLv2 w/ Bootloader Exception** | Bootloader exception explicitly allows bundling non-GPL applications without imposing GPL on SnapLink. |
-| **pytest** / **httpx** *(dev/test only)* | `9.2.0` / `0.29.0` | MIT / BSD-3-Clause | Not bundled in `SnapLink.exe` runtime. |
+## Windows Receiver Dependencies
+
+| Dependency | License | Notes |
+| :--- | :--- | :--- |
+| **PySide6** (`PySide6_Essentials`, `PySide6_Addons`, `shiboken6`) | LGPLv3 / GPLv3 | Packaged via PyInstaller `--onedir` so Qt shared libraries remain dynamically linked and user-replaceable. |
+| **FastAPI** / **Starlette** / **Uvicorn** | MIT / BSD-3-Clause | Permissive; retain copyright notices. |
+| **Pydantic** / `pydantic-core` | MIT | Permissive. |
+| **python-multipart** | Apache-2.0 | Permissive. |
+| **Pillow** | HPND (MIT-CNRI) | Permissive. |
+| **pywin32** | PSF | Permissive. |
+| **cryptography** | Apache-2.0 / BSD-3-Clause | Permissive. |
+| **qrcode** | BSD-3-Clause | Permissive. |
+| **psutil** | BSD-3-Clause | Permissive. |
+| **PyInstaller** *(build tool)* | GPLv2 w/ Bootloader Exception | Exception allows bundling non-GPL applications. |
+| **pytest** / **httpx** *(dev/test only)* | MIT / BSD-3-Clause | Not bundled in `SnapLink.exe`. |
+
+*Note:* Direct USB packages (`pyusb`, `libusb-package`) were removed from `requirements.txt` and `windows/packaging/SnapLink.spec` in SnapLink v2.0.
+
+## Native Android Dependencies
+
+| Dependency | License | Notes |
+| :--- | :--- | :--- |
+| **AndroidX** (Core, Activity, Compose, Lifecycle, Navigation, CameraX, ExifInterface) | Apache-2.0 | Open-source Jetpack libraries. |
+| **Material 3 / Material Components** | Apache-2.0 | Open-source UI components & icons. |
+| **Kotlin Coroutines** | Apache-2.0 | Asynchronous runtime. |
+| **OkHttp 4** | Apache-2.0 | Persistent HTTPS pooling & streaming transfers. |
+| **Coil Compose** | Apache-2.0 | Local/HTTPS image preview loading. |
+| **Google ML Kit Barcode Scanning (`17.3.0`)** *(bundled)* | Google ML Kit Terms (free on-device SDK) | Bundled offline model; no cloud calls or API key required. |
+| **Google ML Kit Text Recognition (`16.0.1`)** *(bundled)* | Google ML Kit Terms (free on-device SDK) | Bundled offline Latin OCR; no cloud calls or API key required. |
+| **JUnit 4** / **org.json** *(test only)* | EPL-1.0 / Public Domain (JSON) | Unit tests only; not shipped in APK. |

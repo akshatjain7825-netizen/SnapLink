@@ -1,400 +1,345 @@
 package com.snaplink.companion
 
-import android.content.BroadcastReceiver
-import android.content.Context
+import android.Manifest
 import android.content.Intent
-import android.content.IntentFilter
-import android.hardware.usb.UsbAccessory
-import android.hardware.usb.UsbManager
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.OpenableColumns
-import android.view.View
-import android.widget.Button
-import android.widget.EditText
-import android.widget.ProgressBar
-import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
-import java.util.UUID
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
+import androidx.activity.viewModels
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import com.snaplink.companion.document.DocumentProcessor
+import com.snaplink.companion.ui.SnapLinkViewModel
+import com.snaplink.companion.ui.screens.CameraCaptureScreen
+import com.snaplink.companion.ui.screens.DocumentScannerScreen
+import com.snaplink.companion.ui.screens.HistoryScreen
+import com.snaplink.companion.ui.screens.HomeScreen
+import com.snaplink.companion.ui.screens.ImageAnnotatorScreen
+import com.snaplink.companion.ui.screens.OfflineOcrDialog
+import com.snaplink.companion.ui.screens.PdfCreatorScreen
+import com.snaplink.companion.ui.screens.QrScannerScreen
+import com.snaplink.companion.ui.screens.SettingsScreen
+import com.snaplink.companion.ui.screens.ToolsScreen
+import com.snaplink.companion.ui.screens.TransfersScreen
+import com.snaplink.companion.ui.theme.SnapLinkTheme
+import kotlinx.coroutines.launch
 
-/**
- * Modular native SnapLink Kotlin companion:
- * - LAN discovery via NsdManager (_snaplink._tcp.)
- * - Strictly pinned HTTPS QR pairing with AndroidKeyStore AES-256-GCM credential storage
- * - Direct USB transfer via Android Open Accessory (SLU2 chunked binary protocol, no TCP/IP)
- * - Original-quality streaming photo/file transfers with progress and cancellation
- */
-class MainActivity : AppCompatActivity() {
-    private val ioExec = Executors.newSingleThreadExecutor()
-    private val cancelFlag = AtomicBoolean(false)
+enum class SnapTab(val label: String, val icon: ImageVector) {
+    HOME("Home", Icons.Rounded.Home),
+    TRANSFERS("Transfers", Icons.Rounded.SwapVert),
+    TOOLS("Tools", Icons.Rounded.Build),
+    HISTORY("History", Icons.Rounded.History),
+    SETTINGS("Settings", Icons.Rounded.Settings),
+}
 
-    private lateinit var credStore: CredentialKeyStore
-    private lateinit var pairingClient: PairingClient
-    private lateinit var usbTransport: UsbAccessoryTransport
-    private lateinit var nsdClient: NsdDiscoveryClient
+private sealed interface ActiveOverlay {
+    data object None : ActiveOverlay
+    data class QrScanner(val pairingOnly: Boolean) : ActiveOverlay
+    data object Camera : ActiveOverlay
+    data class DocScanner(val uri: Uri) : ActiveOverlay
+    data class Ocr(val uri: Uri) : ActiveOverlay
+    data object PdfCreator : ActiveOverlay
+    data class Annotator(val uri: Uri) : ActiveOverlay
+}
 
-    private lateinit var statusView: TextView
-    private lateinit var lanView: TextView
-    private lateinit var pairingView: TextView
-    private lateinit var caView: TextView
-    private lateinit var pairUrlInput: EditText
-    private lateinit var deviceNameInput: EditText
-    private lateinit var textInput: EditText
-    private lateinit var progressBar: ProgressBar
-    private lateinit var cancelBtn: Button
-
-    private val importCaLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@registerForActivityResult
-        ioExec.execute {
-            try {
-                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw IllegalStateException("Unable to read CA certificate file.")
-                val (_, fingerprint) = pairingClient.parseAndFingerprintCa(bytes)
-                credStore.savePinnedCaPem(String(bytes, Charsets.UTF_8), fingerprint)
-                runOnUiThread {
-                    caView.text = "Pinned CA SHA-256: $fingerprint"
-                    statusView.text = "CA certificate pinned. Verify fingerprint matches Windows before pairing."
-                }
-            } catch (exc: Exception) {
-                runOnUiThread { caView.text = "Invalid CA cert: ${exc.message}" }
-            }
-        }
-    }
-
-    private val pickImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) sendUriOverUsbChunked(uri, kind = "image", fallbackName = "native_capture.jpg", fallbackMime = "image/jpeg")
-    }
-
-    private val pickFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) sendUriOverUsbChunked(uri, kind = "file", fallbackName = "shared_file.bin", fallbackMime = "application/octet-stream")
-    }
-
-    private val usbReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            when (intent.action) {
-                UsbAccessoryTransport.ACTION_USB_PERMISSION -> {
-                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    val acc = getAccessoryFromIntent(intent)
-                    if (granted && acc != null) {
-                        statusView.text = "USB permission granted — authenticating..."
-                        authenticateAccessory(acc)
-                    } else if (granted) {
-                        statusView.text = "USB permission granted — tap Connect Direct USB"
-                    } else {
-                        statusView.text = "USB permission denied — tap Connect Direct USB to retry"
-                    }
-                }
-                UsbManager.ACTION_USB_ACCESSORY_DETACHED -> {
-                    cancelFlag.set(true)
-                    usbTransport.close()
-                    setTransferUiActive(false)
-                    statusView.text = "Direct USB detached — reconnect cable when ready"
-                }
-                UsbManager.ACTION_USB_ACCESSORY_ATTACHED -> {
-                    val acc = getAccessoryFromIntent(intent) ?: usbTransport.findAttachedAccessory()
-                    if (acc != null) {
-                        statusView.text = "SnapLink USB accessory attached"
-                        connectUsbAccessory()
-                    }
-                }
-            }
-        }
-    }
+class MainActivity : ComponentActivity() {
+    private val viewModel: SnapLinkViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
+        handleShareIntent(intent)
+        setContent {
+            SnapLinkRoot(viewModel = viewModel)
+        }
+    }
 
-        // Android 15 (targetSdk 35) edge-to-edge fix: apply real system-bar & IME insets
-        val rootView = findViewById<View>(R.id.root_scroll)
-        ViewCompat.setOnApplyWindowInsetsListener(rootView) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
-        }
-
-        credStore = CredentialKeyStore(this)
-        pairingClient = PairingClient()
-        usbTransport = UsbAccessoryTransport(this)
-
-        statusView = findViewById(R.id.tv_usb_status)
-        lanView = findViewById(R.id.tv_lan_status)
-        pairingView = findViewById(R.id.tv_pairing_status)
-        caView = findViewById(R.id.tv_ca_status)
-        pairUrlInput = findViewById(R.id.et_pair_url)
-        deviceNameInput = findViewById(R.id.et_device_name)
-        textInput = findViewById(R.id.et_usb_text)
-        progressBar = findViewById(R.id.pb_usb_progress)
-        cancelBtn = findViewById(R.id.btn_cancel_usb)
-
-        deviceNameInput.setText("${Build.MANUFACTURER} ${Build.MODEL}".trim())
-        refreshPairingViews()
-        handleIncomingPairingIntent(intent)
-
-        nsdClient = NsdDiscoveryClient(
-            context = this,
-            onEndpointResolved = { ep ->
-                runOnUiThread {
-                    lanView.text = "LAN Receiver: ${ep.serviceName} (${ep.host}:${ep.port}, HTTPS=${ep.isHttps})"
-                }
-            },
-            onStatus = { msg -> runOnUiThread { lanView.text = msg } },
-        )
-
-        findViewById<Button>(R.id.btn_import_ca).setOnClickListener {
-            importCaLauncher.launch(arrayOf("*/*"))
-        }
-        findViewById<Button>(R.id.btn_pair_https).setOnClickListener {
-            startHttpsPairing()
-        }
-        findViewById<Button>(R.id.btn_unpair).setOnClickListener {
-            usbTransport.close()
-            credStore.clearCredential()
-            refreshPairingViews()
-            statusView.text = "Unpaired locally. Re-pair via HTTPS QR before Direct USB auth."
-        }
-        findViewById<Button>(R.id.btn_connect_usb).setOnClickListener { connectUsbAccessory() }
-        findViewById<Button>(R.id.btn_send_text_usb).setOnClickListener {
-            val txt = textInput.text.toString()
-            if (txt.isBlank()) return@setOnClickListener
-            ioExec.execute {
-                try {
-                    val res = usbTransport.sendText(UUID.randomUUID().toString(), txt)
-                    runOnUiThread { statusView.text = "USB Text status: ${res.optString("status")}" }
-                } catch (exc: Exception) {
-                    runOnUiThread { statusView.text = "USB text error: ${exc.message}" }
-                }
-            }
-        }
-        findViewById<Button>(R.id.btn_pick_image_usb).setOnClickListener {
-            pickImageLauncher.launch("image/*")
-        }
-        findViewById<Button>(R.id.btn_pick_file_usb).setOnClickListener {
-            pickFileLauncher.launch(arrayOf("*/*"))
-        }
-        cancelBtn.setOnClickListener {
-            cancelFlag.set(true)
-            statusView.text = "Canceling active USB transfer..."
-        }
-
-        val filter = IntentFilter().apply {
-            addAction(UsbAccessoryTransport.ACTION_USB_PERMISSION)
-            addAction(UsbManager.ACTION_USB_ACCESSORY_ATTACHED)
-            addAction(UsbManager.ACTION_USB_ACCESSORY_DETACHED)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(usbReceiver, filter, RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("DEPRECATION")
-            registerReceiver(usbReceiver, filter)
-        }
-        nsdClient.startDiscovery()
-
-        if (intent?.action == UsbManager.ACTION_USB_ACCESSORY_ATTACHED) {
-            connectUsbAccessory()
-        }
+    override fun onResume() {
+        super.onResume()
+        viewModel.onForegroundResumed()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingPairingIntent(intent)
-        if (intent.action == UsbManager.ACTION_USB_ACCESSORY_ATTACHED) {
-            connectUsbAccessory()
-        }
+        handleShareIntent(intent)
     }
 
-    private fun handleIncomingPairingIntent(intent: Intent?) {
-        val urlText = when (intent?.action) {
-            Intent.ACTION_VIEW -> intent.dataString
-            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
-            else -> null
-        } ?: return
-        if (urlText.startsWith("https://") && urlText.contains("/pair?token=")) {
-            pairUrlInput.setText(urlText.trim())
-        }
-    }
-
-    private fun refreshPairingViews() {
-        val meta = credStore.loadPairingMetadata()
-        val hasCred = credStore.loadCredential() != null
-        pairingView.text = if (meta != null && hasCred) {
-            "Pairing: Paired as '${meta.deviceName}' with ${meta.serverName.ifBlank { meta.baseUrl }} (${meta.deviceId})"
-        } else {
-            "Pairing: Not paired"
-        }
-        val fp = credStore.loadPinnedCaFingerprint()
-        caView.text = if (fp != null) {
-            "Pinned CA SHA-256: $fp"
-        } else {
-            "Pinned CA: None (import SnapLink-CA.crt from Windows Settings)"
-        }
-    }
-
-    private fun startHttpsPairing() {
-        val url = pairUrlInput.text.toString().trim()
-        val caPem = credStore.loadPinnedCaPem()
-        if (caPem == null) {
-            statusView.text = "Import SnapLink-CA.crt from Windows Settings first (strict TLS required)."
-            return
-        }
-        if (url.isEmpty()) {
-            statusView.text = "Paste the HTTPS pairing QR URL first."
-            return
-        }
-        val devName = deviceNameInput.text.toString().trim().ifEmpty { "Android Phone" }
-        statusView.text = "Connecting over pinned HTTPS — approve pairing on Windows..."
-        ioExec.execute {
-            try {
-                val res = pairingClient.pairWithPinnedCa(
-                    qrUrl = url,
-                    caPemBytes = caPem.toByteArray(Charsets.UTF_8),
-                    deviceName = devName,
-                )
-                credStore.saveCredential(res.rawCredential)
-                credStore.savePairingMetadata(
-                    CredentialKeyStore.PairingMetadata(
-                        deviceId = res.deviceId,
-                        deviceName = res.deviceName,
-                        serverName = res.serverName,
-                        baseUrl = res.baseUrl,
-                        caFingerprintSha256 = res.caFingerprintSha256,
-                    )
-                )
-                runOnUiThread {
-                    refreshPairingViews()
-                    statusView.text = "Paired with ${res.serverName}. Direct USB can now authenticate offline!"
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent == null) return
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+                if (!text.isNullOrBlank()) {
+                    viewModel.sendTextOrLink(text)
+                    return
                 }
-            } catch (exc: Exception) {
-                runOnUiThread {
-                    statusView.text = "Pairing failed: ${exc.message}"
+                val stream = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (stream != null) {
+                    val mime = intent.type.orEmpty()
+                    if (mime.startsWith("image/")) viewModel.sendPhotoUri(stream)
+                    else viewModel.sendMultipleUris(listOf(stream), kind = "file")
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                if (!uris.isNullOrEmpty()) {
+                    val kind = if (intent.type?.startsWith("image/") == true) "image" else "file"
+                    viewModel.sendMultipleUris(uris, kind = kind)
                 }
             }
         }
     }
+}
 
-    private fun connectUsbAccessory() {
-        val acc: UsbAccessory = usbTransport.findAttachedAccessory() ?: run {
-            statusView.text = "No SnapLink AOA USB accessory detected (UsbDk/WinUSB host required)"
-            return
+@Composable
+private fun SnapLinkRoot(viewModel: SnapLinkViewModel) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val state by viewModel.uiState.collectAsState()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var activeTab by remember { mutableStateOf(SnapTab.HOME) }
+    var overlay by remember { mutableStateOf<ActiveOverlay>(ActiveOverlay.None) }
+    var pendingCameraAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val pdfPages = remember { mutableStateListOf<Pair<Bitmap, Float>>() }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            pendingCameraAction?.invoke()
+        } else {
+            viewModel.showBanner("Camera permission is required for capture and QR scanning.")
         }
-        if (!usbTransport.hasPermission(acc)) {
-            statusView.text = "Requesting Android USB accessory permission..."
-            usbTransport.requestPermission(acc)
-            return
-        }
-        authenticateAccessory(acc)
+        pendingCameraAction = null
     }
 
-    private fun authenticateAccessory(acc: UsbAccessory) {
-        val cred = credStore.loadCredential() ?: run {
-            statusView.text = "Pair device first via HTTPS QR before opening Direct USB"
-            return
+    fun requireCameraThen(action: () -> Unit) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            action()
+        } else {
+            pendingCameraAction = action
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
-        ioExec.execute {
-            try {
-                val ack = usbTransport.openAndAuthenticate(acc, cred)
-                runOnUiThread {
-                    statusView.text = "Direct USB authenticated offline (${ack.optString("device_name")})"
+    }
+
+    val galleryPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(25)) { uris ->
+        if (uris.isNotEmpty()) viewModel.sendMultipleUris(uris, kind = "image")
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) viewModel.sendMultipleUris(uris, kind = "file")
+    }
+    val scanImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) overlay = ActiveOverlay.DocScanner(uri)
+    }
+    val ocrImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) overlay = ActiveOverlay.Ocr(uri)
+    }
+    val annotateImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) overlay = ActiveOverlay.Annotator(uri)
+    }
+    val pdfImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                uris.forEach { uri ->
+                    runCatching { DocumentProcessor.loadBitmap(context, uri, 1600) }
+                        .onSuccess { pdfPages.add(it to 0f) }
                 }
-            } catch (exc: Exception) {
-                runOnUiThread {
-                    statusView.text = "USB auth failed: ${exc.message}"
-                }
+                overlay = ActiveOverlay.PdfCreator
             }
         }
     }
 
-    private fun sendUriOverUsbChunked(uri: Uri, kind: String, fallbackName: String, fallbackMime: String) {
-        val (displayName, sizeBytes) = queryUriMetadata(uri, fallbackName)
-        val mime = contentResolver.getType(uri) ?: fallbackMime
-        if (sizeBytes <= 0L) {
-            statusView.text = "Cannot determine file size for $displayName"
-            return
+    LaunchedEffect(state.statusBanner) {
+        state.statusBanner?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearBanner()
         }
+    }
 
-        cancelFlag.set(false)
-        setTransferUiActive(true)
-        statusView.text = "Preparing original-quality USB transfer: $displayName ($sizeBytes B)"
-
-        ioExec.execute {
-            try {
-                val sha256 = usbTransport.computeSha256Streaming {
-                    contentResolver.openInputStream(uri) ?: throw IllegalStateException("Cannot open $displayName")
+    SnapLinkTheme(mode = state.preferences.themeMode) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                bottomBar = {
+                    if (overlay == ActiveOverlay.None) {
+                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                            SnapTab.entries.forEach { tab ->
+                                NavigationBarItem(
+                                    selected = activeTab == tab,
+                                    onClick = {
+                                        activeTab = tab
+                                        if (tab == SnapTab.HISTORY) viewModel.refreshHistory()
+                                        if (tab == SnapTab.TRANSFERS) viewModel.refreshInboxOffers()
+                                    },
+                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                    label = { Text(tab.label, maxLines = 1) },
+                                )
+                            }
+                        }
+                    }
+                },
+            ) { innerPadding ->
+                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    Crossfade(targetState = activeTab, label = "tab_crossfade") { tab ->
+                        when (tab) {
+                            SnapTab.HOME -> HomeScreen(
+                                state = state,
+                                onConnectQr = { requireCameraThen { overlay = ActiveOverlay.QrScanner(pairingOnly = true) } },
+                                onReconnect = { viewModel.verifyActiveConnection() },
+                                onSwitchDevice = { viewModel.selectReceiver(it) },
+                                onOpenCamera = { requireCameraThen { overlay = ActiveOverlay.Camera } },
+                                onPickGallery = { galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                onPickFiles = { filePicker.launch(arrayOf("*/*")) },
+                                onSendText = { txt, copyClip -> viewModel.sendTextOrLink(txt, copyToClipboard = copyClip) },
+                                onReadClipboard = { viewModel.readAndroidClipboardText() },
+                                onAcceptOffer = { viewModel.acceptInboxOffer(it) },
+                                onDeclineOffer = { viewModel.declineInboxOffer(it) },
+                                onViewAllTransfers = { activeTab = SnapTab.TRANSFERS },
+                            )
+                            SnapTab.TRANSFERS -> TransfersScreen(
+                                state = state,
+                                onCancel = { viewModel.cancelTransfer(it) },
+                                onRefreshOffers = { viewModel.refreshInboxOffers() },
+                                onAcceptOffer = { viewModel.acceptInboxOffer(it) },
+                                onDeclineOffer = { viewModel.declineInboxOffer(it) },
+                            )
+                            SnapTab.TOOLS -> ToolsScreen(
+                                onOpenScanner = { scanImagePicker.launch("image/*") },
+                                onOpenOcr = { ocrImagePicker.launch("image/*") },
+                                onOpenPdfCreator = { overlay = ActiveOverlay.PdfCreator },
+                                onOpenAnnotator = { annotateImagePicker.launch("image/*") },
+                                onOpenBarcodeScanner = { requireCameraThen { overlay = ActiveOverlay.QrScanner(pairingOnly = false) } },
+                            )
+                            SnapTab.HISTORY -> HistoryScreen(
+                                state = state,
+                                onQuery = { q, k, d -> viewModel.refreshHistory(q, k, d) },
+                                onCopyText = { viewModel.copyToAndroidClipboard(it) },
+                                onResendText = { viewModel.sendTextOrLink(it, copyToClipboard = true) },
+                                onDelete = { viewModel.deleteHistoryEntry(it) },
+                            )
+                            SnapTab.SETTINGS -> SettingsScreen(
+                                state = state,
+                                onPairNew = { requireCameraThen { overlay = ActiveOverlay.QrScanner(pairingOnly = true) } },
+                                onSelectDevice = { viewModel.selectReceiver(it) },
+                                onForgetDevice = { viewModel.forgetReceiver(it) },
+                                onUpdatePrefs = { viewModel.updatePreferences(it) },
+                                onPushClipboard = { viewModel.pushCurrentClipboardToLaptop() },
+                                onManualHostApply = { viewModel.sendManualHostCheck(it) },
+                            )
+                        }
+                    }
                 }
-                val result = usbTransport.sendStreamChunked(
-                    openStream = {
-                        contentResolver.openInputStream(uri) ?: throw IllegalStateException("Cannot open $displayName")
-                    },
-                    transferId = UUID.randomUUID().toString(),
-                    filename = displayName,
-                    mimeType = mime,
-                    totalSize = sizeBytes,
-                    kind = kind,
-                    expectedSha256 = sha256,
-                    isCancelled = { cancelFlag.get() },
-                    onProgress = { sent, total ->
-                        val pct = ((sent * 100L) / total).toInt().coerceIn(0, 100)
-                        runOnUiThread {
-                            progressBar.progress = pct
-                            statusView.text = "USB sending $displayName: $pct% ($sent/$total B)"
+            }
+
+            // Full-screen functional overlays
+            when (val cur = overlay) {
+                ActiveOverlay.None -> Unit
+                is ActiveOverlay.QrScanner -> QrScannerScreen(
+                    pairingOnly = cur.pairingOnly,
+                    isPairing = state.isPairing,
+                    pairingError = state.pairingError,
+                    onPairingQrScanned = { raw ->
+                        viewModel.pairFromScannedQr(raw) {
+                            overlay = ActiveOverlay.None
+                            activeTab = SnapTab.HOME
                         }
                     },
+                    onCopyCode = { viewModel.copyToAndroidClipboard(it) },
+                    onSendCodeToLaptop = { viewModel.sendTextOrLink(it, copyToClipboard = true) },
+                    onClose = {
+                        viewModel.clearBanner()
+                        overlay = ActiveOverlay.None
+                    },
                 )
-                runOnUiThread {
-                    setTransferUiActive(false)
-                    statusView.text = "USB transfer ${result.optString("status")}: ${result.optString("saved_filename", displayName)}"
-                }
-            } catch (exc: Exception) {
-                runOnUiThread {
-                    setTransferUiActive(false)
-                    statusView.text = "USB transfer failed: ${exc.message}"
-                }
+                ActiveOverlay.Camera -> CameraCaptureScreen(
+                    autoReturnToCamera = state.preferences.autoReturnToCamera,
+                    onSendOriginal = { file, edited, cb ->
+                        viewModel.sendLocalFile(file, "image/jpeg", kind = "image", edited = edited, onDone = cb)
+                    },
+                    onClose = { overlay = ActiveOverlay.None },
+                )
+                is ActiveOverlay.DocScanner -> DocumentScannerScreen(
+                    sourceUri = cur.uri,
+                    onSendScan = { file -> viewModel.sendLocalFile(file, "image/jpeg", kind = "image", edited = true) },
+                    onAddToPdf = { bmp ->
+                        pdfPages.add(bmp to 0f)
+                        overlay = ActiveOverlay.PdfCreator
+                    },
+                    onClose = { overlay = ActiveOverlay.None },
+                )
+                is ActiveOverlay.Ocr -> OfflineOcrDialog(
+                    sourceUri = cur.uri,
+                    onCopy = { viewModel.copyToAndroidClipboard(it, "OCR Text") },
+                    onSendToLaptop = { viewModel.sendTextOrLink(it, copyToClipboard = true) },
+                    onClose = { overlay = ActiveOverlay.None },
+                )
+                ActiveOverlay.PdfCreator -> PdfCreatorScreen(
+                    pages = pdfPages.toList(),
+                    onPickMoreImages = { pdfImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    onUpdatePages = { updated ->
+                        pdfPages.clear()
+                        pdfPages.addAll(updated)
+                    },
+                    onSendPdf = { file ->
+                        viewModel.sendLocalFile(file, "application/pdf", kind = "file")
+                        pdfPages.clear()
+                    },
+                    onClose = { overlay = ActiveOverlay.None },
+                )
+                is ActiveOverlay.Annotator -> ImageAnnotatorScreen(
+                    sourceUri = cur.uri,
+                    onSendFlattened = { file -> viewModel.sendLocalFile(file, "image/jpeg", kind = "image", edited = true) },
+                    onClose = { overlay = ActiveOverlay.None },
+                )
             }
         }
-    }
-
-    private fun setTransferUiActive(active: Boolean) {
-        progressBar.visibility = if (active) View.VISIBLE else View.GONE
-        cancelBtn.visibility = if (active) View.VISIBLE else View.GONE
-        if (!active) progressBar.progress = 0
-    }
-
-    private fun queryUriMetadata(uri: Uri, fallbackName: String): Pair<String, Long> {
-        var name = fallbackName
-        var size = -1L
-        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-            if (c.moveToFirst()) {
-                val nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val sIdx = c.getColumnIndex(OpenableColumns.SIZE)
-                if (nIdx >= 0 && !c.isNull(nIdx)) name = c.getString(nIdx)
-                if (sIdx >= 0 && !c.isNull(sIdx)) size = c.getLong(sIdx)
-            }
-        }
-        return name to size
-    }
-
-    private fun getAccessoryFromIntent(intent: Intent): UsbAccessory? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY)
-        }
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        cancelFlag.set(true)
-        nsdClient.stopDiscovery()
-        usbTransport.close()
-        unregisterReceiver(usbReceiver)
-        ioExec.shutdownNow()
     }
 }
