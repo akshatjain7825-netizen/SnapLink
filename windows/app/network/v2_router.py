@@ -29,7 +29,6 @@ from shared.protocol.constants import (
 )
 from windows.app.network.discovery import discover_local_endpoints
 from windows.app.network.mdns_advertiser import SERVICE_TYPE as MDNS_SERVICE_TYPE
-from windows.app.network.usb_aoa_host import probe_direct_usb_capability
 from windows.app.security.certs import CertManager
 from windows.app.security.device_store import DEVICE_COOKIE_NAME, DeviceRecord
 from windows.app.security.pairing import PairingCoordinator
@@ -270,7 +269,6 @@ def create_v2_router(
     async def get_capabilities(request: Request) -> dict[str, object]:
         device = _authenticate_request(request, pairing_coordinator, touch_last_seen=False)
         authenticated = (not require_auth) or (device is not None)
-        usb_status = probe_direct_usb_capability()
         return {
             "status": "ok",
             "api_version": PROTOCOL_V2_VERSION,
@@ -312,10 +310,12 @@ def create_v2_router(
                 "pwa_install": True,
                 "mdns_advertisement": True,
                 "clipboard_sync": clipboard_sync_service is not None,
-                "direct_usb": usb_status.available,
             },
-            "direct_usb_status": asdict(usb_status),
             "future_extensions": {
+                "direct_usb": {
+                    "supported": False,
+                    "status": "deferred",
+                },
                 "live_media": {
                     "supported": False,
                     "target_version": "3.0",
