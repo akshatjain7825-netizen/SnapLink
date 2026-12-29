@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import io
+import socket
 import threading
 import time
 from collections import defaultdict, deque
 from typing import Callable
+from urllib.parse import urlencode
 
 import qrcode
 
@@ -84,10 +86,28 @@ class PairingCoordinator:
         self.approval_handler = approval_handler
         self.on_device_paired = on_device_paired
 
-    def issue_pairing_session(self, base_url: str) -> tuple[PairingTokenInfo, str, bytes]:
-        """Create a single-use pairing URL and PNG QR code bytes."""
+    def issue_pairing_session(
+        self,
+        base_url: str,
+        *,
+        server_name: str | None = None,
+        server_id: str | None = None,
+        ca_fingerprint_hex: str | None = None,
+        leaf_fingerprint_hex: str | None = None,
+    ) -> tuple[PairingTokenInfo, str, bytes]:
+        """Create a single-use pairing URL (with optional QR trust-bootstrap metadata) and PNG QR bytes."""
         info = self.token_manager.issue_token()
-        pairing_url = f"{base_url.rstrip('/')}/pair?token={info.token}"
+        params: dict[str, str] = {"token": info.token}
+        if ca_fingerprint_hex or leaf_fingerprint_hex or server_name or server_id:
+            params["v"] = "2"
+            params["name"] = (server_name or socket.gethostname()).strip()[:48]
+            if server_id:
+                params["id"] = server_id.strip()[:64]
+            if ca_fingerprint_hex:
+                params["fp"] = ca_fingerprint_hex.strip().lower().replace(":", "")
+            if leaf_fingerprint_hex:
+                params["lfp"] = leaf_fingerprint_hex.strip().lower().replace(":", "")
+        pairing_url = f"{base_url.rstrip('/')}/pair?{urlencode(params)}"
         qr_png = generate_qr_png_bytes(pairing_url)
         return info, pairing_url, qr_png
 

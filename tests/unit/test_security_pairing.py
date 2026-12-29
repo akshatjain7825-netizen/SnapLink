@@ -86,6 +86,22 @@ def test_pairing_coordinator_qr_and_approval_gate(tmp_path: Path) -> None:
         rec, cred = coord.complete_pairing(token=info2.token, device_name="Pixel 9", client_ip="10.0.0.3")
         assert rec.name == "Pixel 9"
         assert store.verify_credential(cred) is not None
+
+        # QR trust-bootstrap payload includes v=2, name, CA fingerprint, and leaf fingerprint
+        info3, url3, qr3 = coord.issue_pairing_session(
+            "https://10.35.183.35:5050",
+            server_name="DEV-LAPTOP",
+            server_id="inst-123",
+            ca_fingerprint_hex="AA:BB:" * 16,
+            leaf_fingerprint_hex="11" * 32,
+        )
+        assert qr3.startswith(b"\x89PNG\r\n\x1a\n")
+        assert f"token={info3.token}" in url3
+        assert "v=2" in url3
+        assert "name=DEV-LAPTOP" in url3
+        assert "id=inst-123" in url3
+        assert f"fp={'aabb' * 16}" in url3
+        assert f"lfp={'11' * 32}" in url3
     finally:
         store.close()
 

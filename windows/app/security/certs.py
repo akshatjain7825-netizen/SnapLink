@@ -195,6 +195,21 @@ class CertManager:
         self.ensure_ca()
         return self.ca_cert_path.read_bytes()
 
+    def ca_fingerprint_hex(self) -> str:
+        """Return lowercase 64-hex SHA-256 fingerprint of the DER-encoded Root CA certificate."""
+        ca_cert, _ = self.ensure_ca()
+        return ca_cert.fingerprint(hashes.SHA256()).hex()
+
+    def leaf_fingerprint_hex(self) -> str | None:
+        """Return lowercase 64-hex SHA-256 fingerprint of the active TLS leaf cert, if present."""
+        if not self.server_cert_path.is_file():
+            return None
+        try:
+            leaf = x509.load_pem_x509_certificate(self.server_cert_path.read_bytes())
+            return leaf.fingerprint(hashes.SHA256()).hex()
+        except Exception:
+            return None
+
     def export_ca_cert(self, destination: Path) -> Path:
         """Write the public Root CA certificate to a user-chosen path."""
         data = self.ca_cert_bytes()

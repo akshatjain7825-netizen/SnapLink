@@ -879,7 +879,23 @@ class MainWindow(QMainWindow):
             self._qr_status_label.setText("No pairing store configured")
             return
 
-        info, pairing_url, png_bytes = self._pairing_coordinator.issue_pairing_session(self._primary_url)
+        ca_fp_hex: str | None = None
+        leaf_fp_hex: str | None = None
+        if self._settings.use_https and self._cert_manager is not None:
+            try:
+                # Ensure leaf cert exists for active IPs so its fingerprint matches live TLS
+                ips = [ep.ip_address for ep in self._endpoints]
+                self._cert_manager.ensure_server_cert(ip_addresses=ips)
+                ca_fp_hex = self._cert_manager.ca_fingerprint_hex()
+                leaf_fp_hex = self._cert_manager.leaf_fingerprint_hex()
+            except Exception as exc:
+                logger.warning("Could not read cert fingerprints for QR bootstrap: %s", exc)
+
+        info, pairing_url, png_bytes = self._pairing_coordinator.issue_pairing_session(
+            self._primary_url,
+            ca_fingerprint_hex=ca_fp_hex,
+            leaf_fingerprint_hex=leaf_fp_hex,
+        )
         self._pairing_expires_utc = info.expires_at_utc
 
         qimg = QImage.fromData(png_bytes, "PNG")

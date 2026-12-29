@@ -66,3 +66,15 @@ def test_log_redacting_filter_scrubs_secrets() -> None:
     assert "supersecret123" not in record.msg
     assert "abcDEF" not in record.msg
     assert "token=[REDACTED]" in record.msg
+
+
+def test_config_store_ignores_obsolete_direct_usb_keys(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(
+        '{"port": 5060, "use_https": true, "direct_usb_enabled": true, "direct_usb_backend": "usbdk"}',
+        encoding="utf-8",
+    )
+    loaded = ConfigStore(config_path=cfg_path).load()
+    assert loaded.port == 5060
+    assert loaded.use_https is True
+    assert not hasattr(loaded, "direct_usb_enabled")
