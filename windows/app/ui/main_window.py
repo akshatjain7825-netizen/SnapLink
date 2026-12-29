@@ -177,6 +177,7 @@ class MainWindow(QMainWindow):
         )
 
         self._quitting = False
+        self._shutdown_done = False
         self._latest_photo_path: Path | None = None
         scheme = "https" if settings.use_https else "http"
         self._primary_url: str = f"{scheme}://127.0.0.1:{settings.port}/"
@@ -1684,25 +1685,74 @@ class MainWindow(QMainWindow):
             if show_warnings:
                 QMessageBox.warning(self, APP_NAME, str(exc))
 
-    def quit_application(self) -> None:
+    def shutdown_resources(self) -> None:
+        """Centralized, idempotent orderly shutdown releasing timers, listeners, server, DBs, and tray."""
+        if self._shutdown_done:
+            return
+        self._shutdown_done = True
         self._quitting = True
-        self._shortcut_manager.clear()
-        self._server_manager.stop()
+
+        # 1. Stop UI timers and clipboard listener
+        for timer_name in ("_qr_timer", "_net_watch_timer"):
+            timer = getattr(self, timer_name, None)
+            if timer is not None:
+                try:
+                    timer.stop()
+                except Exception:
+                    pass
+        try:
+            sys_clip = QGuiApplication.clipboard()
+            if sys_clip is not None:
+                sys_clip.dataChanged.disconnect(self._on_system_clipboard_changed)
+        except Exception:
+            pass
+
+        # 2. Clear shortcuts and disable clipboard sync publishing
+        try:
+            self._shortcut_manager.clear()
+        except Exception:
+            pass
+        try:
+            self._clipboard_sync.set_paused(True)
+        except Exception:
+            pass
+
+        # 3. Stop mDNS discovery/advertisement and HTTPS receiver (releases listening port)
+        try:
+            self._server_manager.stop()
+        except Exception:
+            pass
+
+        # 4. Close SQLite database connections cleanly
         if self._pairing_coordinator is not None:
-            self._pairing_coordinator.device_store.close()
-        self._tray_icon.hide()
+            try:
+                self._pairing_coordinator.device_store.close()
+            except Exception:
+                pass
+        if self._coordinator.transfer_registry is not None:
+            try:
+                self._coordinator.transfer_registry.close()
+            except Exception:
+                pass
+
+        # 5. Remove system tray icon
+        try:
+            self._tray_icon.hide()
+        except Exception:
+            pass
+
+    def quit_application(self) -> None:
+        self.shutdown_resources()
         app = QGuiApplication.instance()
         if app is not None:
             app.quit()
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if not self._quitting and self._settings.minimize_to_tray and QSystemTrayIcon.isSystemTrayAvailable():
-            event.ignore()
-            self.hide()
-            return
-        self._shortcut_manager.clear()
-        self._server_manager.stop()
-        if self._pairing_coordinator is not None:
-            self._pairing_coordinator.device_store.close()
-        self._tray_icon.hide()
+        # Clicking X or Alt+F4 must completely terminate SnapLink (never silently hide to tray).
+        # Normal Minimize button continues to minimize the window to the taskbar.
+        self.shutdown_resources()
+        event.accept()
         super().closeEvent(event)
+        app = QGuiApplication.instance()
+        if app is not None:
+            app.quit()

@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -48,9 +49,9 @@ import androidx.core.content.ContextCompat
 import com.snaplink.companion.document.DocumentProcessor
 import com.snaplink.companion.ui.SnapLinkViewModel
 import com.snaplink.companion.ui.screens.CameraCaptureScreen
-import com.snaplink.companion.ui.screens.DocumentScannerScreen
 import com.snaplink.companion.ui.screens.HistoryScreen
 import com.snaplink.companion.ui.screens.HomeScreen
+import com.snaplink.companion.ui.screens.LiveDocumentScannerScreen
 import com.snaplink.companion.ui.screens.OfflineOcrDialog
 import com.snaplink.companion.ui.screens.PdfCreatorScreen
 import com.snaplink.companion.ui.screens.PhotoEditorScreen
@@ -70,10 +71,9 @@ enum class SnapTab(val label: String, val icon: ImageVector) {
 }
 
 private sealed interface ActiveOverlay {
-    data object None : ActiveOverlay
     data class QrScanner(val pairingOnly: Boolean) : ActiveOverlay
     data object Camera : ActiveOverlay
-    data class DocScanner(val uri: Uri) : ActiveOverlay
+    data class LiveDocScanner(val forPdfMode: Boolean, val initialUri: Uri? = null) : ActiveOverlay
     data class Ocr(val uri: Uri) : ActiveOverlay
     data object PdfCreator : ActiveOverlay
     data class Annotator(val uri: Uri) : ActiveOverlay
@@ -94,6 +94,11 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.onForegroundResumed()
+    }
+
+    override fun onPause() {
+        viewModel.onBackgroundPaused()
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -146,16 +151,39 @@ private fun SnapLinkRoot(viewModel: SnapLinkViewModel) {
     val state by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    // Proper navigation back stacks (fixes Android Back exiting the entire app!)
     var activeTab by remember { mutableStateOf(SnapTab.HOME) }
-    var overlay by remember { mutableStateOf<ActiveOverlay>(ActiveOverlay.None) }
+    val overlayStack = remember { mutableStateListOf<ActiveOverlay>() }
+    val topOverlay = overlayStack.lastOrNull()
+
+    fun pushOverlay(next: ActiveOverlay) {
+        overlayStack.add(next)
+    }
+
+    fun popOverlay() {
+        if (overlayStack.isNotEmpty()) {
+            overlayStack.removeAt(overlayStack.lastIndex)
+        }
+    }
+
+    // At root of secondary tab, Back returns to HOME; only at HOME root does OS exit.
+    BackHandler(enabled = overlayStack.isNotEmpty() || activeTab != SnapTab.HOME) {
+        if (overlayStack.isNotEmpty()) {
+            popOverlay()
+        } else {
+            activeTab = SnapTab.HOME
+        }
+    }
+
     var pendingCameraAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val pdfPages = remember { mutableStateListOf<Pair<Bitmap, Float>>() }
+    var docGalleryForPdf by remember { mutableStateOf(false) }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             pendingCameraAction?.invoke()
         } else {
-            viewModel.showBanner("Camera permission is required for capture and QR scanning.")
+            viewModel.showBanner("Camera permission is required for capture and scanning.")
         }
         pendingCameraAction = null
     }
@@ -176,13 +204,16 @@ private fun SnapLinkRoot(viewModel: SnapLinkViewModel) {
         if (uris.isNotEmpty()) viewModel.sendMultipleUris(uris, kind = "file")
     }
     val scanImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) overlay = ActiveOverlay.DocScanner(uri)
+        if (uri != null) {
+            if (overlayStack.lastOrNull() is ActiveOverlay.LiveDocScanner) popOverlay()
+            pushOverlay(ActiveOverlay.LiveDocScanner(forPdfMode = docGalleryForPdf, initialUri = uri))
+        }
     }
     val ocrImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) overlay = ActiveOverlay.Ocr(uri)
+        if (uri != null) pushOverlay(ActiveOverlay.Ocr(uri))
     }
     val annotateImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) overlay = ActiveOverlay.Annotator(uri)
+        if (uri != null) pushOverlay(ActiveOverlay.Annotator(uri))
     }
     val pdfImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
         if (uris.isNotEmpty()) {
@@ -191,7 +222,6 @@ private fun SnapLinkRoot(viewModel: SnapLinkViewModel) {
                     runCatching { DocumentProcessor.loadBitmap(context, uri, 1600) }
                         .onSuccess { pdfPages.add(it to 0f) }
                 }
-                overlay = ActiveOverlay.PdfCreator
             }
         }
     }
@@ -209,7 +239,7 @@ private fun SnapLinkRoot(viewModel: SnapLinkViewModel) {
                 containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 bottomBar = {
-                    if (overlay == ActiveOverlay.None) {
+                    if (topOverlay == null) {
                         NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                             SnapTab.entries.forEach { tab ->
                                 NavigationBarItem(
@@ -232,10 +262,10 @@ private fun SnapLinkRoot(viewModel: SnapLinkViewModel) {
                         when (tab) {
                             SnapTab.HOME -> HomeScreen(
                                 state = state,
-                                onConnectQr = { requireCameraThen { overlay = ActiveOverlay.QrScanner(pairingOnly = true) } },
+                                onConnectQr = { requireCameraThen { pushOverlay(ActiveOverlay.QrScanner(pairingOnly = true)) } },
                                 onReconnect = { viewModel.verifyActiveConnection() },
                                 onSwitchDevice = { viewModel.selectReceiver(it) },
-                                onOpenCamera = { requireCameraThen { overlay = ActiveOverlay.Camera } },
+                                onOpenCamera = { requireCameraThen { pushOverlay(ActiveOverlay.Camera) } },
                                 onPickGallery = { galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                                 onPickFiles = { filePicker.launch(arrayOf("*/*")) },
                                 onSendText = { txt, copyClip -> viewModel.sendTextOrLink(txt, copyToClipboard = copyClip) },
@@ -254,16 +284,20 @@ private fun SnapLinkRoot(viewModel: SnapLinkViewModel) {
                             SnapTab.TRANSFERS -> TransfersScreen(
                                 state = state,
                                 onCancel = { viewModel.cancelTransfer(it) },
+                                onRetry = { viewModel.retryTransfer(it) },
                                 onRefreshOffers = { viewModel.refreshInboxOffers() },
                                 onAcceptOffer = { viewModel.acceptInboxOffer(it) },
                                 onDeclineOffer = { viewModel.declineInboxOffer(it) },
                             )
                             SnapTab.TOOLS -> ToolsScreen(
-                                onOpenScanner = { scanImagePicker.launch("image/*") },
+                                onOpenScanner = {
+                                    docGalleryForPdf = false
+                                    requireCameraThen { pushOverlay(ActiveOverlay.LiveDocScanner(forPdfMode = false)) }
+                                },
                                 onOpenOcr = { ocrImagePicker.launch("image/*") },
-                                onOpenPdfCreator = { overlay = ActiveOverlay.PdfCreator },
+                                onOpenPdfCreator = { pushOverlay(ActiveOverlay.PdfCreator) },
                                 onOpenAnnotator = { annotateImagePicker.launch("image/*") },
-                                onOpenBarcodeScanner = { requireCameraThen { overlay = ActiveOverlay.QrScanner(pairingOnly = false) } },
+                                onOpenBarcodeScanner = { requireCameraThen { pushOverlay(ActiveOverlay.QrScanner(pairingOnly = false)) } },
                             )
                             SnapTab.HISTORY -> HistoryScreen(
                                 state = state,
@@ -274,7 +308,7 @@ private fun SnapLinkRoot(viewModel: SnapLinkViewModel) {
                             )
                             SnapTab.SETTINGS -> SettingsScreen(
                                 state = state,
-                                onPairNew = { requireCameraThen { overlay = ActiveOverlay.QrScanner(pairingOnly = true) } },
+                                onPairNew = { requireCameraThen { pushOverlay(ActiveOverlay.QrScanner(pairingOnly = true)) } },
                                 onSelectDevice = { viewModel.selectReceiver(it) },
                                 onRenameDevice = { id, newName -> viewModel.renameReceiverDevice(id, newName) },
                                 onForgetDevice = { viewModel.forgetReceiver(it) },
@@ -287,16 +321,16 @@ private fun SnapLinkRoot(viewModel: SnapLinkViewModel) {
                 }
             }
 
-            // Full-screen functional overlays
-            when (val cur = overlay) {
-                ActiveOverlay.None -> Unit
+            // Full-screen overlay stack — Back pops exactly ONE screen at a time!
+            when (val cur = topOverlay) {
+                null -> Unit
                 is ActiveOverlay.QrScanner -> QrScannerScreen(
                     pairingOnly = cur.pairingOnly,
                     isPairing = state.isPairing,
                     pairingError = state.pairingError,
                     onPairingQrScanned = { raw, chosenName ->
                         viewModel.pairFromScannedQr(raw, chosenName) {
-                            overlay = ActiveOverlay.None
+                            overlayStack.clear()
                             activeTab = SnapTab.HOME
                         }
                     },
@@ -304,38 +338,53 @@ private fun SnapLinkRoot(viewModel: SnapLinkViewModel) {
                     onSendCodeToLaptop = { viewModel.sendTextOrLink(it, copyToClipboard = true) },
                     onClose = {
                         viewModel.clearBanner()
-                        overlay = ActiveOverlay.None
+                        popOverlay()
                     },
                 )
                 ActiveOverlay.Camera -> CameraCaptureScreen(
                     connectionStatus = state.connectionStatus,
                     autoReturnToCamera = state.preferences.autoReturnToCamera,
                     onOpenGallery = {
-                        overlay = ActiveOverlay.None
+                        popOverlay()
                         galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     },
                     onSendPhotoFile = { file, edited, cb ->
                         viewModel.sendLocalFile(file, "image/jpeg", kind = "image", edited = edited, onDone = cb)
                     },
-                    onClose = { overlay = ActiveOverlay.None },
+                    onClose = { popOverlay() },
                 )
-                is ActiveOverlay.DocScanner -> DocumentScannerScreen(
-                    sourceUri = cur.uri,
+                is ActiveOverlay.LiveDocScanner -> LiveDocumentScannerScreen(
+                    forPdfMode = cur.forPdfMode,
+                    initialUri = cur.initialUri,
+                    onImportFromGallery = {
+                        docGalleryForPdf = cur.forPdfMode
+                        scanImagePicker.launch("image/*")
+                    },
                     onSendScan = { file -> viewModel.sendLocalFile(file, "image/jpeg", kind = "image", edited = true) },
                     onAddToPdf = { bmp ->
                         pdfPages.add(bmp to 0f)
-                        overlay = ActiveOverlay.PdfCreator
+                        if (cur.forPdfMode) {
+                            popOverlay() // returns straight to existing PDF workspace!
+                        } else {
+                            popOverlay()
+                            pushOverlay(ActiveOverlay.PdfCreator)
+                        }
                     },
-                    onClose = { overlay = ActiveOverlay.None },
+                    onRunOcr = { uri -> pushOverlay(ActiveOverlay.Ocr(uri)) },
+                    onClose = { popOverlay() },
                 )
                 is ActiveOverlay.Ocr -> OfflineOcrDialog(
                     sourceUri = cur.uri,
                     onCopy = { viewModel.copyToAndroidClipboard(it, "OCR Text") },
                     onSendToLaptop = { viewModel.sendTextOrLink(it, copyToClipboard = true) },
-                    onClose = { overlay = ActiveOverlay.None },
+                    onClose = { popOverlay() },
                 )
                 ActiveOverlay.PdfCreator -> PdfCreatorScreen(
                     pages = pdfPages.toList(),
+                    onScanDocumentPage = {
+                        docGalleryForPdf = true
+                        requireCameraThen { pushOverlay(ActiveOverlay.LiveDocScanner(forPdfMode = true)) }
+                    },
                     onPickMoreImages = { pdfImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                     onUpdatePages = { updated ->
                         pdfPages.clear()
@@ -345,7 +394,10 @@ private fun SnapLinkRoot(viewModel: SnapLinkViewModel) {
                         viewModel.sendLocalFile(file, "application/pdf", kind = "file")
                         pdfPages.clear()
                     },
-                    onClose = { overlay = ActiveOverlay.None },
+                    onClose = {
+                        pdfPages.clear()
+                        popOverlay()
+                    },
                 )
                 is ActiveOverlay.Annotator -> PhotoEditorScreen(
                     sourceUri = cur.uri,
@@ -354,7 +406,7 @@ private fun SnapLinkRoot(viewModel: SnapLinkViewModel) {
                     onSendFile = { file, edited, cb ->
                         viewModel.sendLocalFile(file, "image/jpeg", kind = "image", edited = edited, onDone = cb)
                     },
-                    onClose = { overlay = ActiveOverlay.None },
+                    onClose = { popOverlay() },
                 )
             }
         }

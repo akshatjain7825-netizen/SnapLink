@@ -142,6 +142,12 @@ fun SettingsScreen(
                     onCheckedChange = { v -> onUpdatePrefs { it.copy(autoReconnect = v) } },
                 )
                 ToggleRow(
+                    title = "Auto-copy incoming text",
+                    subtitle = "Copy plain text & links received from laptop automatically when app is open",
+                    checked = state.preferences.autoCopyIncomingText,
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(autoCopyIncomingText = v) } },
+                )
+                ToggleRow(
                     title = "Foreground clipboard sync",
                     subtitle = "Opt-in sync while SnapLink is open (respects Android privacy limits)",
                     checked = state.preferences.clipboardSyncEnabled,

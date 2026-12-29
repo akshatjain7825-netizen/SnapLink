@@ -1,9 +1,10 @@
 package com.snaplink.companion.ui.screens
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.PointF
-import android.graphics.RectF
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -25,16 +27,17 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Redo
-import androidx.compose.material.icons.rounded.RotateRight
-import androidx.compose.material.icons.rounded.Send
-import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.TextSnippet
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,21 +64,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import com.snaplink.companion.document.AnnotationElement
-import com.snaplink.companion.document.AnnotationTool
+import androidx.core.content.FileProvider
 import com.snaplink.companion.document.DocumentProcessor
+import com.snaplink.companion.document.ImageViewportMapper
 import com.snaplink.companion.document.PdfPageSize
 import com.snaplink.companion.document.ScanFilter
 import com.snaplink.companion.ui.theme.SnapAccent
@@ -86,8 +87,11 @@ import kotlin.math.hypot
 @Composable
 fun DocumentScannerScreen(
     sourceUri: Uri,
+    forPdfMode: Boolean = false,
+    onRetake: (() -> Unit)? = null,
     onSendScan: (File) -> Unit,
     onAddToPdf: (Bitmap) -> Unit,
+    onRunOcr: (Uri) -> Unit = {},
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -102,19 +106,29 @@ fun DocumentScannerScreen(
     }
     var activeCorner by remember { mutableStateOf<Int?>(null) }
 
+    BackHandler { onClose() }
+
     LaunchedEffect(sourceUri) {
         srcBitmap = runCatching { DocumentProcessor.loadBitmap(context, sourceUri, 1800) }.getOrNull()
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().padding(14.dp)) {
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Document Scanner", style = MaterialTheme.typography.titleLarge)
+                Text(if (forPdfMode) "Adjust PDF Page" else "Document Scanner", style = MaterialTheme.typography.titleLarge)
                 IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, contentDescription = "Close") }
+            }
+            if (previewBitmap == null) {
+                Text(
+                    "Manual corner adjustment — drag handles to outline your document.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
             }
 
             Box(
@@ -129,6 +143,12 @@ fun DocumentScannerScreen(
                 if (display == null) {
                     CircularProgressIndicator(color = SnapAccent)
                 } else {
+                    val bounds = ImageViewportMapper.computeFitBounds(
+                        boxSize.width.toFloat(),
+                        boxSize.height.toFloat(),
+                        display.width.toFloat(),
+                        display.height.toFloat(),
+                    )
                     Image(
                         bitmap = display.asImageBitmap(),
                         contentDescription = null,
@@ -139,28 +159,28 @@ fun DocumentScannerScreen(
                         Canvas(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(Unit) {
+                                .pointerInput(bounds) {
                                     detectDragGestures(
                                         onDragStart = { start ->
-                                            val nx = (start.x / boxSize.width).coerceIn(0f, 1f)
-                                            val ny = (start.y / boxSize.height).coerceIn(0f, 1f)
+                                            val (u, v) = ImageViewportMapper.screenToNormalizedImage(start.x, start.y, bounds)
                                             activeCorner = corners.indices.minByOrNull { idx ->
-                                                hypot(corners[idx].x - nx, corners[idx].y - ny)
+                                                hypot(corners[idx].x - u, corners[idx].y - v)
                                             }
                                         },
                                         onDragEnd = { activeCorner = null },
                                         onDrag = { change, _ ->
                                             change.consume()
                                             val idx = activeCorner ?: return@detectDragGestures
-                                            corners[idx] = PointF(
-                                                (change.position.x / boxSize.width).coerceIn(0f, 1f),
-                                                (change.position.y / boxSize.height).coerceIn(0f, 1f),
-                                            )
+                                            val (u, v) = ImageViewportMapper.screenToNormalizedImage(change.position.x, change.position.y, bounds)
+                                            corners[idx] = PointF(u, v)
                                         },
                                     )
                                 },
                         ) {
-                            val pts = corners.map { Offset(it.x * size.width, it.y * size.height) }
+                            val pts = corners.map {
+                                val (sx, sy) = ImageViewportMapper.normalizedImageToScreen(it.x, it.y, bounds)
+                                Offset(sx, sy)
+                            }
                             val path = Path().apply {
                                 moveTo(pts[0].x, pts[0].y)
                                 for (i in 1..3) lineTo(pts[i].x, pts[i].y)
@@ -179,7 +199,20 @@ fun DocumentScannerScreen(
             Spacer(Modifier.height(10.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 itemsIndexed(ScanFilter.entries) { _, f ->
-                    FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f.label) })
+                    FilterChip(
+                        selected = filter == f,
+                        onClick = {
+                            filter = f
+                            if (previewBitmap != null) {
+                                srcBitmap?.let { src ->
+                                    scope.launch {
+                                        previewBitmap = DocumentProcessor.perspectiveWarpAndFilter(src, corners.toList(), f, rotation)
+                                    }
+                                }
+                            }
+                        },
+                        label = { Text(f.label) },
+                    )
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -191,7 +224,7 @@ fun DocumentScannerScreen(
                             previewBitmap = DocumentProcessor.perspectiveWarpAndFilter(src, corners.toList(), filter, rotation)
                         }
                     }
-                }) { Icon(Icons.Rounded.RotateRight, contentDescription = "Rotate") }
+                }) { Icon(Icons.AutoMirrored.Rounded.RotateRight, contentDescription = "Rotate") }
 
                 OutlinedButton(
                     modifier = Modifier.weight(1f),
@@ -203,39 +236,72 @@ fun DocumentScannerScreen(
                             } else null
                         }
                     },
-                ) { Text(if (previewBitmap == null) "Preview Scan" else "Adjust Corners") }
+                ) { Text(if (previewBitmap == null) "Preview" else "Corners") }
 
-                Button(
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = SnapAccent),
-                    onClick = {
-                        val src = srcBitmap ?: return@Button
+                if (forPdfMode) {
+                    Button(
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = SnapAccent),
+                        onClick = {
+                            val src = srcBitmap ?: return@Button
+                            scope.launch {
+                                val finalBmp = previewBitmap
+                                    ?: DocumentProcessor.perspectiveWarpAndFilter(src, corners.toList(), filter, rotation)
+                                onAddToPdf(finalBmp)
+                            }
+                        },
+                    ) { Text("Add to PDF") }
+                } else {
+                    Button(
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = SnapAccent),
+                        onClick = {
+                            val src = srcBitmap ?: return@Button
+                            scope.launch {
+                                val finalBmp = previewBitmap
+                                    ?: DocumentProcessor.perspectiveWarpAndFilter(src, corners.toList(), filter, rotation)
+                                val f = DocumentProcessor.saveBitmapJpeg(context, finalBmp, "scan", quality = 94)
+                                onSendScan(f)
+                                onClose()
+                            }
+                        },
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Send")
+                    }
+                }
+            }
+            if (!forPdfMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    if (onRetake != null) {
+                        TextButton(onClick = onRetake) { Text("Retake") }
+                    }
+                    TextButton(onClick = {
+                        val src = srcBitmap ?: return@TextButton
                         scope.launch {
                             val finalBmp = previewBitmap
                                 ?: DocumentProcessor.perspectiveWarpAndFilter(src, corners.toList(), filter, rotation)
-                            val f = DocumentProcessor.saveBitmapJpeg(context, finalBmp, "scan", quality = 92)
-                            onSendScan(f)
-                            onClose()
+                            val f = DocumentProcessor.saveBitmapJpeg(context, finalBmp, "scan_ocr", quality = 94)
+                            onRunOcr(Uri.fromFile(f))
                         }
-                    },
-                ) {
-                    Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Send")
+                    }) {
+                        Icon(Icons.Rounded.TextSnippet, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(" OCR")
+                    }
+                    TextButton(onClick = {
+                        val src = srcBitmap ?: return@TextButton
+                        scope.launch {
+                            val finalBmp = previewBitmap
+                                ?: DocumentProcessor.perspectiveWarpAndFilter(src, corners.toList(), filter, rotation)
+                            onAddToPdf(finalBmp)
+                        }
+                    }) { Text("Add to PDF") }
                 }
             }
-            TextButton(
-                onClick = {
-                    val src = srcBitmap ?: return@TextButton
-                    scope.launch {
-                        val finalBmp = previewBitmap
-                            ?: DocumentProcessor.perspectiveWarpAndFilter(src, corners.toList(), filter, rotation)
-                        onAddToPdf(finalBmp)
-                        onClose()
-                    }
-                },
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-            ) { Text("Add page to PDF Creator") }
         }
     }
 }
@@ -293,10 +359,7 @@ fun OfflineOcrDialog(
         },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(
-                    enabled = recognized.isNotBlank(),
-                    onClick = { onCopy(recognized) },
-                ) {
+                TextButton(enabled = recognized.isNotBlank(), onClick = { onCopy(recognized) }) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                     Text(" Copy")
                 }
@@ -316,6 +379,7 @@ fun OfflineOcrDialog(
 @Composable
 fun PdfCreatorScreen(
     pages: List<Pair<Bitmap, Float>>,
+    onScanDocumentPage: () -> Unit,
     onPickMoreImages: () -> Unit,
     onUpdatePages: (List<Pair<Bitmap, Float>>) -> Unit,
     onSendPdf: (File) -> Unit,
@@ -324,69 +388,124 @@ fun PdfCreatorScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pageSize by remember { mutableStateOf(PdfPageSize.A4) }
+    var landscape by remember { mutableStateOf(false) }
+    var fileName by remember { mutableStateOf("SnapLink_Document") }
     var generating by remember { mutableStateOf(false) }
+    var showDiscard by remember { mutableStateOf(false) }
+
+    fun requestBack() {
+        if (pages.isNotEmpty()) showDiscard = true else onClose()
+    }
+
+    BackHandler { requestBack() }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().padding(14.dp)) {
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("PDF Creator (${pages.size} pages)", style = MaterialTheme.typography.titleLarge)
-                IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, contentDescription = "Close") }
+                IconButton(onClick = { requestBack() }) { Icon(Icons.Rounded.Close, contentDescription = "Close") }
             }
+
+            OutlinedTextField(
+                value = fileName,
+                onValueChange = { fileName = it },
+                label = { Text("PDF filename") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
 
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 itemsIndexed(PdfPageSize.entries) { _, sz ->
                     FilterChip(selected = pageSize == sz, onClick = { pageSize = sz }, label = { Text(sz.label) })
                 }
+                if (pageSize != PdfPageSize.FIT) {
+                    item {
+                        FilterChip(
+                            selected = landscape,
+                            onClick = { landscape = !landscape },
+                            label = { Text(if (landscape) "Landscape" else "Portrait") },
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(10.dp))
-            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                itemsIndexed(pages) { index, (bmp, rot) ->
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = "Page ${index + 1}",
-                                modifier = Modifier.size(64.dp),
-                                contentScale = ContentScale.Crop,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text("Page ${index + 1} (${rot.toInt()}°)", modifier = Modifier.weight(1f))
-                            IconButton(
-                                enabled = index > 0,
-                                onClick = {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = onScanDocumentPage,
+                    colors = ButtonDefaults.buttonColors(containerColor = SnapAccent),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Scan Document")
+                }
+                OutlinedButton(onClick = onPickMoreImages, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Gallery")
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            if (pages.isEmpty()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text(
+                        "Scan documents with the live camera or import images from your gallery.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    itemsIndexed(pages) { index, (bmp, rot) ->
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Page ${index + 1}",
+                                    modifier = Modifier.size(64.dp),
+                                    contentScale = ContentScale.Crop,
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text("Page ${index + 1} (${rot.toInt()}°)", modifier = Modifier.weight(1f))
+                                IconButton(
+                                    enabled = index > 0,
+                                    onClick = {
+                                        val copy = pages.toMutableList()
+                                        val item = copy.removeAt(index)
+                                        copy.add(index - 1, item)
+                                        onUpdatePages(copy)
+                                    },
+                                ) { Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move up") }
+                                IconButton(
+                                    enabled = index < pages.lastIndex,
+                                    onClick = {
+                                        val copy = pages.toMutableList()
+                                        val item = copy.removeAt(index)
+                                        copy.add(index + 1, item)
+                                        onUpdatePages(copy)
+                                    },
+                                ) { Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move down") }
+                                IconButton(onClick = {
                                     val copy = pages.toMutableList()
-                                    val item = copy.removeAt(index)
-                                    copy.add(index - 1, item)
+                                    copy[index] = bmp to ((rot + 90f) % 360f)
                                     onUpdatePages(copy)
-                                },
-                            ) { Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move up") }
-                            IconButton(
-                                enabled = index < pages.lastIndex,
-                                onClick = {
+                                }) { Icon(Icons.AutoMirrored.Rounded.RotateRight, contentDescription = "Rotate") }
+                                IconButton(onClick = {
                                     val copy = pages.toMutableList()
-                                    val item = copy.removeAt(index)
-                                    copy.add(index + 1, item)
+                                    copy.removeAt(index)
                                     onUpdatePages(copy)
-                                },
-                            ) { Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move down") }
-                            IconButton(onClick = {
-                                val copy = pages.toMutableList()
-                                copy[index] = bmp to ((rot + 90f) % 360f)
-                                onUpdatePages(copy)
-                            }) { Icon(Icons.Rounded.RotateRight, contentDescription = "Rotate") }
-                            IconButton(onClick = {
-                                val copy = pages.toMutableList()
-                                copy.removeAt(index)
-                                onUpdatePages(copy)
-                            }) { Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove") }
+                                }) { Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove") }
+                            }
                         }
                     }
                 }
@@ -394,10 +513,27 @@ fun PdfCreatorScreen(
 
             Spacer(Modifier.height(10.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = onPickMoreImages, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add Images")
+                OutlinedButton(
+                    enabled = pages.isNotEmpty() && !generating,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        generating = true
+                        scope.launch {
+                            val pdf = DocumentProcessor.buildPdf(context, pages, pageSize, outputName = fileName, landscape = landscape)
+                            generating = false
+                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", pdf)
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/pdf"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            runCatching { context.startActivity(Intent.createChooser(share, "Share PDF")) }
+                        }
+                    },
+                ) {
+                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Share")
                 }
                 Button(
                     enabled = pages.isNotEmpty() && !generating,
@@ -406,16 +542,33 @@ fun PdfCreatorScreen(
                     onClick = {
                         generating = true
                         scope.launch {
-                            val pdf = DocumentProcessor.buildPdf(context, pages, pageSize)
+                            val pdf = DocumentProcessor.buildPdf(context, pages, pageSize, outputName = fileName, landscape = landscape)
                             generating = false
                             onSendPdf(pdf)
                             onClose()
                         }
                     },
                 ) {
-                    Text(if (generating) "Building..." else "Export & Send")
+                    Text(if (generating) "Building..." else "Send to Laptop")
                 }
             }
         }
+    }
+
+    if (showDiscard) {
+        AlertDialog(
+            onDismissRequest = { showDiscard = false },
+            title = { Text("Discard PDF session?") },
+            text = { Text("You have ${pages.size} page(s) in this PDF draft.") },
+            confirmButton = {
+                Button(onClick = {
+                    showDiscard = false
+                    onClose()
+                }) { Text("Discard") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscard = false }) { Text("Keep Editing") }
+            },
+        )
     }
 }

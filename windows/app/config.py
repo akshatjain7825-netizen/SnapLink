@@ -43,7 +43,7 @@ class AppSettings:
     bind_interface: str = "0.0.0.0"
     receiver_enabled: bool = True
     notifications_enabled: bool = True
-    minimize_to_tray: bool = True
+    minimize_to_tray: bool = False
     launch_at_login: bool = False
     max_upload_mb: int = 30
     use_https: bool = True
@@ -129,7 +129,7 @@ class ConfigStore:
                 bind_interface=str(raw.get("bind_interface", "0.0.0.0")),
                 receiver_enabled=bool(raw.get("receiver_enabled", True)),
                 notifications_enabled=bool(raw.get("notifications_enabled", True)),
-                minimize_to_tray=bool(raw.get("minimize_to_tray", True)),
+                minimize_to_tray=bool(raw.get("minimize_to_tray", False)),
                 launch_at_login=bool(raw.get("launch_at_login", False)),
                 max_upload_mb=int(raw.get("max_upload_mb", 30)),
                 use_https=bool(raw.get("use_https", True)),

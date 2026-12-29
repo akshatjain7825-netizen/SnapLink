@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.PointF
 import android.graphics.RectF
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -86,11 +87,13 @@ import com.snaplink.companion.document.DocumentProcessor
 import com.snaplink.companion.document.FullEditState
 import com.snaplink.companion.document.ImageAdjustments
 import com.snaplink.companion.document.ImageTransform
+import com.snaplink.companion.document.ImageViewportMapper
 import com.snaplink.companion.document.NormalizedRect
 import com.snaplink.companion.document.PrivacyMode
 import com.snaplink.companion.ui.theme.SnapAccent
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.hypot
 
 private enum class EditorTab(val label: String) {
@@ -109,6 +112,11 @@ private enum class AdjustParam(val label: String, val range: ClosedFloatingPoint
     HIGHLIGHTS("Highlights", -1f..1f),
     SHADOWS("Shadows", -1f..1f),
     SHARPNESS("Sharp", 0f..1f),
+}
+
+private enum class CropDragHandle {
+    TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT,
+    LEFT, RIGHT, TOP, BOTTOM, MOVE,
 }
 
 private val SWATCH_COLORS = listOf(
@@ -135,6 +143,7 @@ fun PhotoEditorScreen(
     val scope = rememberCoroutineScope()
 
     var basePreviewBmp by remember { mutableStateOf<Bitmap?>(null) }
+    var rotatedBaseBmp by remember { mutableStateOf<Bitmap?>(null) }
     var renderedPreviewBmp by remember { mutableStateOf<Bitmap?>(null) }
     var showOriginalBeforeAfter by remember { mutableStateOf(false) }
 
@@ -143,12 +152,18 @@ fun PhotoEditorScreen(
     val redoStack = remember { mutableStateListOf<FullEditState>() }
 
     var activeTab by remember { mutableStateOf(EditorTab.CROP) }
+    var selectedCropAspect by remember { mutableStateOf(CropAspect.FREE) }
     var activeAdjust by remember { mutableStateOf(AdjustParam.BRIGHTNESS) }
     var activeTool by remember { mutableStateOf(AnnotationTool.PEN) }
     var selectedColor by remember { mutableStateOf(SWATCH_COLORS[0]) }
     var strokeRatio by remember { mutableFloatStateOf(0.009f) }
     var textSizeRatio by remember { mutableFloatStateOf(0.045f) }
     var blurIntensity by remember { mutableFloatStateOf(0.6f) }
+
+    // Draft crop rect shown interactively inside Crop tab (normalized to rotatedBaseBmp!)
+    var draftCrop by remember { mutableStateOf(NormalizedRect()) }
+    var cropHandle by remember { mutableStateOf<CropDragHandle?>(null) }
+    var lastCropTouch by remember { mutableStateOf<Pair<Float, Float>?>(null) }
 
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     var livePoints by remember { mutableStateOf<List<PointF>>(emptyList()) }
@@ -159,6 +174,7 @@ fun PhotoEditorScreen(
 
     var sending by remember { mutableStateOf(false) }
     var sendError by remember { mutableStateOf<String?>(null) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
 
     fun pushUndo(next: FullEditState) {
         undoStack.add(editState)
@@ -166,24 +182,50 @@ fun PhotoEditorScreen(
         editState = next
     }
 
+    fun requestBack() {
+        if (sending) return
+        if (editState.hasEdits()) {
+            showDiscardDialog = true
+        } else {
+            onClose()
+        }
+    }
+
+    BackHandler(enabled = !sending) { requestBack() }
+
     LaunchedEffect(sourceUri) {
         basePreviewBmp = runCatching { DocumentProcessor.loadBitmap(context, sourceUri, 1600) }.getOrNull()
     }
 
+    // Preview bitmap BEFORE crop (used while interactively dragging free crop handles)
+    LaunchedEffect(basePreviewBmp, editState.transform.rotationSteps90, editState.transform.straightenDeg, editState.transform.flipHorizontal, editState.transform.flipVertical) {
+        val base = basePreviewBmp ?: return@LaunchedEffect
+        val noCropState = FullEditState(
+            transform = editState.transform.copy(cropNormalized = NormalizedRect()),
+        )
+        rotatedBaseBmp = if (noCropState.transform.isIdentity()) base else {
+            runCatching { DocumentProcessor.renderFullEdits(base, noCropState) }.getOrDefault(base)
+        }
+    }
+
+    // Full preview bitmap WITH crop, adjustments, and flattened annotations
     LaunchedEffect(basePreviewBmp, editState) {
         val base = basePreviewBmp ?: return@LaunchedEffect
-        renderedPreviewBmp = if (!editState.hasEdits()) {
-            base
-        } else {
+        renderedPreviewBmp = if (!editState.hasEdits()) base else {
             runCatching { DocumentProcessor.renderFullEdits(base, editState) }.getOrDefault(base)
         }
     }
 
-    fun applyAspectCrop(aspect: CropAspect) {
-        val bmp = basePreviewBmp ?: return
+    LaunchedEffect(editState.transform.cropNormalized) {
+        draftCrop = editState.transform.cropNormalized
+    }
+
+    fun applyAspectPreset(aspect: CropAspect) {
+        selectedCropAspect = aspect
+        val bmp = rotatedBaseBmp ?: return
         val ratio = aspect.ratio
         if (ratio == null) {
-            pushUndo(editState.copy(transform = editState.transform.copy(cropNormalized = NormalizedRect())))
+            // Freeform crop keeps current crop rect ready for dragging
             return
         }
         val imgRatio = bmp.width.toFloat() / bmp.height.toFloat()
@@ -196,6 +238,7 @@ fun PhotoEditorScreen(
             val top = (1f - h) / 2f
             NormalizedRect(0f, top, 1f, top + h)
         }
+        draftCrop = rect
         pushUndo(editState.copy(transform = editState.transform.copy(cropNormalized = rect)))
     }
 
@@ -207,8 +250,8 @@ fun PhotoEditorScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onClose, enabled = !sending) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
+                IconButton(onClick = { requestBack() }, enabled = !sending) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Back", tint = Color.White)
                 }
                 Row {
                     IconButton(
@@ -237,12 +280,15 @@ fun PhotoEditorScreen(
                     }
                     IconButton(
                         enabled = editState.hasEdits() && !sending,
-                        onClick = { pushUndo(FullEditState()) },
+                        onClick = {
+                            draftCrop = NormalizedRect()
+                            pushUndo(FullEditState())
+                        },
                     ) { Icon(Icons.Rounded.RestartAlt, contentDescription = "Reset all", tint = Color.White) }
                 }
             }
 
-            // Canvas Preview Area
+            // Canvas Preview Area — SINGLE ImageViewportMapper shared by crop, draw, privacy & export!
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -252,34 +298,134 @@ fun PhotoEditorScreen(
                     .onSizeChanged { boxSize = it },
                 contentAlignment = Alignment.Center,
             ) {
-                val bmp = if (showOriginalBeforeAfter) basePreviewBmp else renderedPreviewBmp
-                if (bmp == null) {
+                val activeDisplayBmp = when {
+                    showOriginalBeforeAfter -> basePreviewBmp
+                    activeTab == EditorTab.CROP -> rotatedBaseBmp
+                    else -> renderedPreviewBmp
+                }
+                if (activeDisplayBmp == null) {
                     CircularProgressIndicator(color = SnapAccent)
                 } else {
+                    val bounds = ImageViewportMapper.computeFitBounds(
+                        containerWidth = boxSize.width.toFloat(),
+                        containerHeight = boxSize.height.toFloat(),
+                        imageWidth = activeDisplayBmp.width.toFloat(),
+                        imageHeight = activeDisplayBmp.height.toFloat(),
+                    )
+
                     Image(
-                        bitmap = bmp.asImageBitmap(),
+                        bitmap = activeDisplayBmp.asImageBitmap(),
                         contentDescription = "Preview",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize(),
                     )
+
+                    // Interactive Freeform Crop Overlay (4 corners + 4 edges + move)
+                    if (activeTab == EditorTab.CROP && !showOriginalBeforeAfter && boxSize.width > 0 && boxSize.height > 0) {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(bounds, activeTab) {
+                                    detectDragGestures(
+                                        onDragStart = { pos ->
+                                            val (u, v) = ImageViewportMapper.screenToNormalizedImage(pos.x, pos.y, bounds)
+                                            lastCropTouch = u to v
+                                            val c = draftCrop
+                                            val tol = 0.08f
+                                            cropHandle = when {
+                                                hypot(u - c.left, v - c.top) < tol -> CropDragHandle.TOP_LEFT
+                                                hypot(u - c.right, v - c.top) < tol -> CropDragHandle.TOP_RIGHT
+                                                hypot(u - c.left, v - c.bottom) < tol -> CropDragHandle.BOTTOM_LEFT
+                                                hypot(u - c.right, v - c.bottom) < tol -> CropDragHandle.BOTTOM_RIGHT
+                                                abs(u - c.left) < tol && v in c.top..c.bottom -> CropDragHandle.LEFT
+                                                abs(u - c.right) < tol && v in c.top..c.bottom -> CropDragHandle.RIGHT
+                                                abs(v - c.top) < tol && u in c.left..c.right -> CropDragHandle.TOP
+                                                abs(v - c.bottom) < tol && u in c.left..c.right -> CropDragHandle.BOTTOM
+                                                u in c.left..c.right && v in c.top..c.bottom -> CropDragHandle.MOVE
+                                                else -> null
+                                            }
+                                        },
+                                        onDrag = { change, _ ->
+                                            change.consume()
+                                            val h = cropHandle ?: return@detectDragGestures
+                                            val prev = lastCropTouch ?: return@detectDragGestures
+                                            val (u, v) = ImageViewportMapper.screenToNormalizedImage(change.position.x, change.position.y, bounds)
+                                            val du = u - prev.first
+                                            val dv = v - prev.second
+                                            lastCropTouch = u to v
+                                            val c = draftCrop
+                                            draftCrop = when (h) {
+                                                CropDragHandle.TOP_LEFT -> ImageViewportMapper.clampCropRect(c.left + du, c.top + dv, c.right, c.bottom)
+                                                CropDragHandle.TOP_RIGHT -> ImageViewportMapper.clampCropRect(c.left, c.top + dv, c.right + du, c.bottom)
+                                                CropDragHandle.BOTTOM_LEFT -> ImageViewportMapper.clampCropRect(c.left + du, c.top, c.right, c.bottom + dv)
+                                                CropDragHandle.BOTTOM_RIGHT -> ImageViewportMapper.clampCropRect(c.left, c.top, c.right + du, c.bottom + dv)
+                                                CropDragHandle.LEFT -> ImageViewportMapper.clampCropRect(c.left + du, c.top, c.right, c.bottom)
+                                                CropDragHandle.RIGHT -> ImageViewportMapper.clampCropRect(c.left, c.top, c.right + du, c.bottom)
+                                                CropDragHandle.TOP -> ImageViewportMapper.clampCropRect(c.left, c.top + dv, c.right, c.bottom)
+                                                CropDragHandle.BOTTOM -> ImageViewportMapper.clampCropRect(c.left, c.top, c.right, c.bottom + dv)
+                                                CropDragHandle.MOVE -> {
+                                                    val w = c.right - c.left
+                                                    val ht = c.bottom - c.top
+                                                    val nl = (c.left + du).coerceIn(0f, 1f - w)
+                                                    val nt = (c.top + dv).coerceIn(0f, 1f - ht)
+                                                    NormalizedRect(nl, nt, nl + w, nt + ht)
+                                                }
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            cropHandle = null
+                                            lastCropTouch = null
+                                        },
+                                    )
+                                },
+                        ) {
+                            val (cl, ct) = ImageViewportMapper.normalizedImageToScreen(draftCrop.left, draftCrop.top, bounds)
+                            val (cr, cb) = ImageViewportMapper.normalizedImageToScreen(draftCrop.right, draftCrop.bottom, bounds)
+                            val shade = Color(0x88000000)
+                            // Dim outside crop area within actual rendered image bounds
+                            drawRect(shade, Offset(bounds.left, bounds.top), Size(bounds.width, ct - bounds.top))
+                            drawRect(shade, Offset(bounds.left, cb), Size(bounds.width, bounds.bottom - cb))
+                            drawRect(shade, Offset(bounds.left, ct), Size(cl - bounds.left, cb - ct))
+                            drawRect(shade, Offset(cr, ct), Size(bounds.right - cr, cb - ct))
+                            // Crop border + rule of thirds
+                            drawRect(Color.White, Offset(cl, ct), Size(cr - cl, cb - ct), style = Stroke(width = 3f))
+                            val gw = (cr - cl) / 3f
+                            val gh = (cb - ct) / 3f
+                            drawLine(Color.White.copy(alpha = 0.45f), Offset(cl + gw, ct), Offset(cl + gw, cb), 1.5f)
+                            drawLine(Color.White.copy(alpha = 0.45f), Offset(cl + gw * 2, ct), Offset(cl + gw * 2, cb), 1.5f)
+                            drawLine(Color.White.copy(alpha = 0.45f), Offset(cl, ct + gh), Offset(cr, ct + gh), 1.5f)
+                            drawLine(Color.White.copy(alpha = 0.45f), Offset(cl, ct + gh * 2), Offset(cr, ct + gh * 2), 1.5f)
+                            // Crisp corner handles
+                            listOf(
+                                Offset(cl, ct), Offset(cr, ct),
+                                Offset(cl, cb), Offset(cr, cb),
+                            ).forEach { corner ->
+                                drawCircle(SnapAccent, radius = 14f, center = corner)
+                                drawCircle(Color.White, radius = 7f, center = corner)
+                            }
+                        }
+                    }
+
+                    // Exact image-space Annotation & Privacy Canvas (zero letterboxing offset!)
                     if ((activeTab == EditorTab.DRAW || activeTab == EditorTab.PRIVACY) && !showOriginalBeforeAfter && boxSize.width > 0 && boxSize.height > 0) {
                         Canvas(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(activeTool, selectedColor, strokeRatio, blurIntensity) {
+                                .pointerInput(activeTool, selectedColor, strokeRatio, blurIntensity, bounds) {
                                     detectDragGestures(
                                         onDragStart = { start ->
-                                            val p = PointF((start.x / boxSize.width).coerceIn(0f, 1f), (start.y / boxSize.height).coerceIn(0f, 1f))
+                                            val (u, v) = ImageViewportMapper.screenToNormalizedImage(start.x, start.y, bounds)
+                                            val p = PointF(u, v)
                                             if (activeTool == AnnotationTool.TEXT) {
                                                 pendingTextPos = p
                                             } else if (activeTool == AnnotationTool.ERASER) {
                                                 val kept = editState.annotations.filterNot { el ->
                                                     when (el) {
-                                                        is AnnotationElement.Stroke -> el.points.any { hypot(it.x - p.x, it.y - p.y) < 0.06f }
-                                                        is AnnotationElement.Line -> hypot(el.start.x - p.x, el.start.y - p.y) < 0.08f
-                                                        is AnnotationElement.Shape -> el.rect.contains(p.x, p.y)
-                                                        is AnnotationElement.PrivacyMask -> el.rect.contains(p.x, p.y)
-                                                        is AnnotationElement.Label -> hypot(el.pos.x - p.x, el.pos.y - p.y) < 0.1f
+                                                        is AnnotationElement.Stroke -> el.points.any { hypot(it.x - u, it.y - v) < 0.06f }
+                                                        is AnnotationElement.Line -> hypot(el.start.x - u, el.start.y - v) < 0.08f
+                                                        is AnnotationElement.Shape -> el.rect.contains(u, v)
+                                                        is AnnotationElement.PrivacyMask -> el.rect.contains(u, v)
+                                                        is AnnotationElement.Label -> hypot(el.pos.x - u, el.pos.y - v) < 0.1f
                                                     }
                                                 }
                                                 if (kept.size != editState.annotations.size) {
@@ -293,7 +439,8 @@ fun PhotoEditorScreen(
                                         },
                                         onDrag = { change, _ ->
                                             change.consume()
-                                            val p = PointF((change.position.x / boxSize.width).coerceIn(0f, 1f), (change.position.y / boxSize.height).coerceIn(0f, 1f))
+                                            val (u, v) = ImageViewportMapper.screenToNormalizedImage(change.position.x, change.position.y, bounds)
+                                            val p = PointF(u, v)
                                             dragEnd = p
                                             if (activeTool == AnnotationTool.PEN || activeTool == AnnotationTool.HIGHLIGHT) {
                                                 livePoints = livePoints + p
@@ -333,25 +480,25 @@ fun PhotoEditorScreen(
                                     )
                                 },
                         ) {
-                            // Live drag guide
+                            // Forward transform live preview stroke/box directly through ImageViewportMapper
                             if (livePoints.size > 1) {
                                 val path = Path().apply {
-                                    moveTo(livePoints[0].x * size.width, livePoints[0].y * size.height)
-                                    for (i in 1 until livePoints.size) lineTo(livePoints[i].x * size.width, livePoints[i].y * size.height)
+                                    val (x0, y0) = ImageViewportMapper.normalizedImageToScreen(livePoints[0].x, livePoints[0].y, bounds)
+                                    moveTo(x0, y0)
+                                    for (i in 1 until livePoints.size) {
+                                        val (xi, yi) = ImageViewportMapper.normalizedImageToScreen(livePoints[i].x, livePoints[i].y, bounds)
+                                        lineTo(xi, yi)
+                                    }
                                 }
-                                drawPath(path, color = selectedColor, style = Stroke(width = 6f))
+                                drawPath(path, color = selectedColor, style = Stroke(width = (strokeRatio * bounds.width).coerceAtLeast(4f)))
                             } else if (dragStart != null && dragEnd != null) {
-                                val s = dragStart!!
-                                val e = dragEnd!!
-                                drawRect(
-                                    color = SnapAccent,
-                                    topLeft = Offset(minOf(s.x, e.x) * size.width, minOf(s.y, e.y) * size.height),
-                                    size = Size(kotlin.math.abs(e.x - s.x) * size.width, kotlin.math.abs(e.y - s.y) * size.height),
-                                    style = Stroke(width = 3f),
-                                )
+                                val (sl, st) = ImageViewportMapper.normalizedImageToScreen(minOf(dragStart!!.x, dragEnd!!.x), minOf(dragStart!!.y, dragEnd!!.y), bounds)
+                                val (sr, sb) = ImageViewportMapper.normalizedImageToScreen(maxOf(dragStart!!.x, dragEnd!!.x), maxOf(dragStart!!.y, dragEnd!!.y), bounds)
+                                drawRect(color = SnapAccent, topLeft = Offset(sl, st), size = Size(sr - sl, sb - st), style = Stroke(width = 3f))
                             }
                         }
                     }
+
                     if (showOriginalBeforeAfter) {
                         Surface(
                             color = Color(0xBB000000),
@@ -374,7 +521,7 @@ fun PhotoEditorScreen(
                     EditorTab.CROP -> {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(CropAspect.entries) { aspect ->
-                                FilterChip(selected = false, onClick = { applyAspectCrop(aspect) }, label = { Text(aspect.label) })
+                                FilterChip(selected = selectedCropAspect == aspect, onClick = { applyAspectPreset(aspect) }, label = { Text(aspect.label) })
                             }
                         }
                         Spacer(Modifier.height(6.dp))
@@ -398,8 +545,15 @@ fun PhotoEditorScreen(
                                 Text(" Flip H")
                             }
                             TextButton(onClick = {
+                                draftCrop = NormalizedRect()
                                 pushUndo(editState.copy(transform = ImageTransform()))
                             }) { Text("Reset") }
+                            Button(
+                                onClick = {
+                                    pushUndo(editState.copy(transform = editState.transform.copy(cropNormalized = draftCrop)))
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = SnapAccent),
+                            ) { Text("Apply") }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Straighten", color = Color.LightGray, fontSize = 12.sp, modifier = Modifier.width(68.dp))
@@ -526,6 +680,10 @@ fun PhotoEditorScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
+                                    // Automatically commit pending free crop when leaving Crop tab
+                                    if (activeTab == EditorTab.CROP && draftCrop != editState.transform.cropNormalized) {
+                                        pushUndo(editState.copy(transform = editState.transform.copy(cropNormalized = draftCrop)))
+                                    }
                                     activeTab = tab
                                     if (tab == EditorTab.PRIVACY && activeTool !in listOf(AnnotationTool.BLUR, AnnotationTool.PIXELATE, AnnotationTool.REDACT)) {
                                         activeTool = AnnotationTool.REDACT
@@ -553,17 +711,20 @@ fun PhotoEditorScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f),
                         onClick = {
+                            val effectiveState = if (draftCrop != editState.transform.cropNormalized) {
+                                editState.copy(transform = editState.transform.copy(cropNormalized = draftCrop))
+                            } else editState
+                            editState = effectiveState
                             sending = true
                             sendError = null
                             scope.launch {
                                 runCatching {
-                                    val hasEdits = editState.hasEdits()
+                                    val hasEdits = effectiveState.hasEdits()
                                     val outFile = if (!hasEdits && originalFile != null && originalFile.exists()) {
-                                        // Preserve original captured bytes untouched!
                                         originalFile
                                     } else {
                                         val fullBmp = DocumentProcessor.loadBitmap(context, sourceUri, 4096)
-                                        val editedBmp = DocumentProcessor.renderFullEdits(fullBmp, editState)
+                                        val editedBmp = DocumentProcessor.renderFullEdits(fullBmp, effectiveState)
                                         DocumentProcessor.saveBitmapJpeg(context, editedBmp, "edited", quality = 95)
                                     }
                                     outFile to hasEdits
@@ -588,12 +749,29 @@ fun PhotoEditorScreen(
                         } else {
                             Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text(if (editState.hasEdits()) "Send Edited" else sendLabel)
+                            Text(if (editState.hasEdits() || draftCrop != NormalizedRect()) "Send Edited" else sendLabel)
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text("Discard unsaved edits?") },
+            text = { Text("Leaving now will discard your crop, adjustments, or annotations.") },
+            confirmButton = {
+                Button(onClick = {
+                    showDiscardDialog = false
+                    onClose()
+                }) { Text("Discard") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) { Text("Keep Editing") }
+            },
+        )
     }
 
     pendingTextPos?.let { pos ->

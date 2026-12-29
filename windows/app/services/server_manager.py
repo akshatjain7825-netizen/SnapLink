@@ -142,7 +142,11 @@ class ReceiverServerManager:
         if server is not None:
             server.should_exit = True
         if thread is not None and thread.is_alive():
-            thread.join(timeout=5.0)
+            thread.join(timeout=4.0)
+            if thread.is_alive() and server is not None:
+                # Escalate graceful shutdown to force_exit on lingering keep-alive sockets
+                server.force_exit = True
+                thread.join(timeout=2.0)
 
         with self._lock:
             self._server = None

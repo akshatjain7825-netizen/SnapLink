@@ -32,7 +32,7 @@ def main() -> int:
 
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
-    app.setQuitOnLastWindowClosed(False)
+    app.setQuitOnLastWindowClosed(True)
 
     app_data_dir = get_app_data_dir()
     config_store = ConfigStore(app_data_dir / "config.json")

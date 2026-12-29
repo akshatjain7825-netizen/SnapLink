@@ -155,7 +155,23 @@ fun HomeScreen(
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        Text(alert.title, style = MaterialTheme.typography.labelLarge, color = SnapAccent)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(alert.title, style = MaterialTheme.typography.labelLarge, color = SnapAccent)
+                            val chipLabel = when {
+                                alert.clipboardCopied -> "Copied to clipboard"
+                                alert.clipboardPending -> "Copy pending"
+                                else -> "Received"
+                            }
+                            Text(
+                                chipLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (alert.clipboardCopied) SnapSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Spacer(Modifier.height(4.dp))
                         Text(alert.text, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.height(6.dp))

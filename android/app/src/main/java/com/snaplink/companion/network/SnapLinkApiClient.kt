@@ -540,11 +540,13 @@ class SnapLinkApiClient {
         batchId: String,
         totalItems: Int,
         totalBytes: Long,
+        mode: String = "files",
     ): Unit = withContext(Dispatchers.IO) {
         val client = getPinnedClient(receiver)
+        val safeMode = if (mode == "gallery") "gallery" else "files"
         val body = JSONObject()
             .put("batch_id", batchId)
-            .put("mode", "files")
+            .put("mode", safeMode)
             .put("total_items", totalItems)
             .put("declared_total_bytes", totalBytes)
             .toString()

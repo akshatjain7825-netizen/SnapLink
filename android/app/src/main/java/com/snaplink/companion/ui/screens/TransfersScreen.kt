@@ -52,6 +52,7 @@ import com.snaplink.companion.ui.theme.SnapSuccess
 fun TransfersScreen(
     state: SnapLinkUiState,
     onCancel: (String) -> Unit,
+    onRetry: (String) -> Unit,
     onRefreshOffers: () -> Unit,
     onAcceptOffer: (InboxOffer) -> Unit,
     onDeclineOffer: (InboxOffer) -> Unit,
@@ -108,18 +109,18 @@ fun TransfersScreen(
         if (active.isNotEmpty()) {
             item { Text("Active", style = MaterialTheme.typography.titleMedium) }
             items(active, key = { it.id }) { item ->
-                TransferRowCard(item = item, onCancel = { onCancel(item.id) })
+                TransferRowCard(item = item, onCancel = { onCancel(item.id) }, onRetry = null)
             }
         }
 
         if (outgoing.isNotEmpty()) {
             item { Text("Outgoing", style = MaterialTheme.typography.titleMedium) }
-            items(outgoing, key = { it.id }) { item -> TransferRowCard(item = item, onCancel = null) }
+            items(outgoing, key = { it.id }) { item -> TransferRowCard(item = item, onCancel = null, onRetry = { onRetry(item.id) }) }
         }
 
         if (incoming.isNotEmpty()) {
             item { Text("Incoming", style = MaterialTheme.typography.titleMedium) }
-            items(incoming, key = { it.id }) { item -> TransferRowCard(item = item, onCancel = null) }
+            items(incoming, key = { it.id }) { item -> TransferRowCard(item = item, onCancel = null, onRetry = null) }
         }
 
         if (state.transfers.isEmpty() && state.inboxOffers.isEmpty()) {
@@ -153,6 +154,7 @@ fun TransfersScreen(
 private fun TransferRowCard(
     item: TransferItem,
     onCancel: (() -> Unit)?,
+    onRetry: (() -> Unit)?,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -206,7 +208,11 @@ private fun TransferRowCard(
                 } else if (item.status == TransferStatus.COMPLETED) {
                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = SnapSuccess, modifier = Modifier.size(20.dp))
                 } else if (item.status == TransferStatus.FAILED) {
-                    Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = SnapDanger, modifier = Modifier.size(20.dp))
+                    if (onRetry != null) {
+                        TextButton(onClick = onRetry) { Text("Retry") }
+                    } else {
+                        Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = SnapDanger, modifier = Modifier.size(20.dp))
+                    }
                 }
             }
             if (item.status == TransferStatus.ACTIVE) {

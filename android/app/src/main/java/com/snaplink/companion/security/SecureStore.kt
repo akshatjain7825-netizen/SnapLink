@@ -152,6 +152,7 @@ class SecureStore(context: Context) {
         return AppPreferences(
             themeMode = theme,
             autoReconnect = prefs.getBoolean("auto_reconnect", true),
+            autoCopyIncomingText = prefs.getBoolean("auto_copy_incoming_text", true),
             clipboardSyncEnabled = prefs.getBoolean("clipboard_sync_enabled", false),
             preserveOriginalPhotos = prefs.getBoolean("preserve_original_photos", true),
             autoReturnToCamera = prefs.getBoolean("auto_return_to_camera", true),
@@ -163,6 +164,7 @@ class SecureStore(context: Context) {
         prefs.edit()
             .putString("theme_mode", appPrefs.themeMode.name)
             .putBoolean("auto_reconnect", appPrefs.autoReconnect)
+            .putBoolean("auto_copy_incoming_text", appPrefs.autoCopyIncomingText)
             .putBoolean("clipboard_sync_enabled", appPrefs.clipboardSyncEnabled)
             .putBoolean("preserve_original_photos", appPrefs.preserveOriginalPhotos)
             .putBoolean("auto_return_to_camera", appPrefs.autoReturnToCamera)

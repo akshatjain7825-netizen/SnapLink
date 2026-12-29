@@ -12,7 +12,7 @@ def test_config_store_round_trip_and_fallback(tmp_path: Path) -> None:
 
     defaults = store.load()
     assert defaults.port == 5050
-    assert defaults.minimize_to_tray is True
+    assert defaults.minimize_to_tray is False
 
     custom = AppSettings(
         destination_folder=str(tmp_path / "Photos"),

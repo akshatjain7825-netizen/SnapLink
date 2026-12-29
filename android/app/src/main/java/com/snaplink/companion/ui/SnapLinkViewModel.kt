@@ -8,6 +8,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -29,13 +30,17 @@ import com.snaplink.companion.discovery.ReceiverDiscovery
 import com.snaplink.companion.network.SnapLinkApiClient
 import com.snaplink.companion.security.SecureStore
 import com.snaplink.companion.security.TlsPinning
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -67,7 +72,10 @@ class SnapLinkViewModel(application: Application) : AndroidViewModel(application
     private val secureStore = SecureStore(appContext)
     val apiClient = SnapLinkApiClient()
     private val cancelFlags = ConcurrentHashMap<String, Boolean>()
+    private val retryFiles = ConcurrentHashMap<String, Triple<File, String, String>>()
     private val autoAcceptedTextIds = ConcurrentHashMap.newKeySet<String>()
+    private var isForeground: Boolean = true
+    private var pendingClipboardText: Pair<String, Long>? = null
     private var clipboardSyncJob: Job? = null
     private var lastClipboardTextHash: Int? = null
     private var inboxRefreshJob: Job? = null
@@ -155,10 +163,36 @@ class SnapLinkViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onForegroundResumed() {
+        isForeground = true
         discovery.refresh()
         if (_uiState.value.preferences.autoReconnect && _uiState.value.activeReceiver != null) {
             verifyActiveConnection()
         }
+        // Apply any unexpired pending incoming text if automatic copying is enabled
+        val pending = pendingClipboardText
+        if (pending != null && _uiState.value.preferences.autoCopyIncomingText) {
+            val (text, ts) = pending
+            if (System.currentTimeMillis() - ts <= 10 * 60 * 1000L && text.hashCode() != lastClipboardTextHash) {
+                val copied = tryCopyToAndroidClipboard(text, label = "SnapLink")
+                if (copied) {
+                    pendingClipboardText = null
+                    _uiState.update { st ->
+                        st.copy(
+                            receivedTextAlert = st.receivedTextAlert?.takeIf { it.text == text }?.copy(
+                                clipboardCopied = true,
+                                clipboardPending = false,
+                            ) ?: st.receivedTextAlert,
+                        )
+                    }
+                }
+            } else {
+                pendingClipboardText = null
+            }
+        }
+    }
+
+    fun onBackgroundPaused() {
+        isForeground = false
     }
 
     fun clearBanner() {
@@ -392,14 +426,73 @@ class SnapLinkViewModel(application: Application) : AndroidViewModel(application
         showBanner("Scanning local network...")
     }
 
+    private suspend fun stageContentUri(
+        uri: Uri,
+        fallbackName: String,
+        fallbackMime: String,
+    ): Triple<File, String, String> = withContext(Dispatchers.IO) {
+        val (rawName, _, detectedMime) = queryMeta(uri, fallbackName, fallbackMime)
+        val mime = detectedMime.ifBlank { fallbackMime }
+        val extFromMime = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)?.let { ".$it" }.orEmpty()
+        val hasExt = rawName.contains('.') && rawName.substringAfterLast('.').length in 1..6
+        val finalName = if (hasExt) rawName else rawName + extFromMime.ifEmpty { ".bin" }
+        val safeDiskName = "stage_${UUID.randomUUID().toString().take(8)}_${finalName.replace(Regex("[^a-zA-Z0-9._-]"), "_")}"
+        val dir = File(appContext.cacheDir, "staging").apply { mkdirs() }
+        val stagedFile = File(dir, safeDiskName)
+        appContext.contentResolver.openInputStream(uri)?.use { inp ->
+            FileOutputStream(stagedFile).use { out ->
+                inp.copyTo(out, bufferSize = 64 * 1024)
+                out.flush()
+            }
+        } ?: error("Cannot read selected file from gallery or provider.")
+        if (stagedFile.length() <= 0L) {
+            stagedFile.delete()
+            error("Selected file is empty or inaccessible.")
+        }
+        Triple(stagedFile, finalName, mime)
+    }
+
     fun sendPhotoUri(uri: Uri, edited: Boolean = false, onDone: (Boolean, Long?) -> Unit = { _, _ -> }) {
-        val (name, size, mime) = queryMeta(uri, "photo_${System.currentTimeMillis()}.jpg", "image/jpeg")
-        enqueueUriTransfer(uri, name, mime, size, kind = "image", edited = edited, batchId = null, onDone = onDone)
+        viewModelScope.launch {
+            runCatching {
+                stageContentUri(uri, "photo_${System.currentTimeMillis()}.jpg", "image/jpeg")
+            }.onSuccess { (staged, name, mime) ->
+                val stagedUri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", staged)
+                enqueueUriTransfer(
+                    stagedUri, name, mime, staged.length(), kind = "image", edited = edited,
+                    batchId = null, stagedFile = staged, deleteOnSuccess = true, onDone = onDone,
+                )
+            }.onFailure { exc ->
+                showBanner("Could not read image: ${exc.message}")
+                onDone(false, null)
+            }
+        }
     }
 
     fun sendLocalFile(file: File, mimeType: String, kind: String = "file", edited: Boolean = false, onDone: (Boolean, Long?) -> Unit = { _, _ -> }) {
         val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
-        enqueueUriTransfer(uri, file.name, mimeType, file.length(), kind = kind, edited = edited, batchId = null, onDone = onDone)
+        enqueueUriTransfer(
+            uri, file.name, mimeType, file.length(), kind = kind, edited = edited,
+            batchId = null, stagedFile = file, deleteOnSuccess = false, onDone = onDone,
+        )
+    }
+
+    fun retryTransfer(transferId: String) {
+        val saved = retryFiles[transferId] ?: run {
+            showBanner("Original temporary file is no longer available.")
+            return
+        }
+        val (file, name, mime) = saved
+        if (!file.exists()) {
+            retryFiles.remove(transferId)
+            showBanner("Temporary file missing — please re-select.")
+            return
+        }
+        val kind = if (mime.startsWith("image/")) "image" else "file"
+        val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
+        _uiState.update { st -> st.copy(transfers = st.transfers.filterNot { it.id == transferId }) }
+        retryFiles.remove(transferId)
+        enqueueUriTransfer(uri, name, mime, file.length(), kind = kind, edited = false, batchId = null, stagedFile = file, deleteOnSuccess = false)
     }
 
     fun sendMultipleUris(uris: List<Uri>, kind: String = "file") {
@@ -411,22 +504,37 @@ class SnapLinkViewModel(application: Application) : AndroidViewModel(application
             return
         }
         viewModelScope.launch {
-            val batchId = if (uris.size > 1) UUID.randomUUID().toString() else null
-            val metas = uris.map { uri ->
-                val fallbackMime = if (kind == "image") "image/jpeg" else "application/octet-stream"
-                val (n, s, m) = queryMeta(uri, "item_${System.currentTimeMillis()}", fallbackMime)
-                Triple(uri, Triple(n, m, s), kind)
+            val fallbackName = if (kind == "image") "gallery_photo" else "shared_file"
+            val fallbackMime = if (kind == "image") "image/jpeg" else "application/octet-stream"
+            val stagedList = mutableListOf<Triple<File, String, String>>()
+            for (uri in uris) {
+                runCatching { stageContentUri(uri, "${fallbackName}_${System.currentTimeMillis()}", fallbackMime) }
+                    .onSuccess { stagedList.add(it) }
+                    .onFailure { exc -> showBanner("Skipped unreadable item: ${exc.message}") }
             }
+            if (stagedList.isEmpty()) return@launch
+
+            val batchId = if (stagedList.size > 1) UUID.randomUUID().toString() else null
             if (batchId != null) {
                 runCatching {
-                    apiClient.createBatch(rec, cred, batchId, metas.size, metas.sumOf { it.second.third.coerceAtLeast(0L) })
+                    apiClient.createBatch(
+                        rec, cred, batchId, stagedList.size,
+                        stagedList.sumOf { it.first.length() },
+                        mode = if (kind == "image") "gallery" else "files",
+                    )
                 }
             }
-            metas.forEach { (uri, meta, k) ->
-                enqueueUriTransfer(uri, meta.first, meta.second, meta.third, kind = k, edited = false, batchId = batchId)
+            val doneSignals = stagedList.map { (file, name, mime) ->
+                val done = CompletableDeferred<Boolean>()
+                val stagedUri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
+                enqueueUriTransfer(
+                    stagedUri, name, mime, file.length(), kind = kind, edited = false,
+                    batchId = batchId, stagedFile = file, deleteOnSuccess = true,
+                ) { ok, _ -> done.complete(ok) }
+                done
             }
             if (batchId != null) {
-                delay(400)
+                doneSignals.awaitAll()
                 runCatching { apiClient.completeBatch(rec, cred, batchId) }
             }
         }
@@ -440,6 +548,8 @@ class SnapLinkViewModel(application: Application) : AndroidViewModel(application
         kind: String,
         edited: Boolean,
         batchId: String?,
+        stagedFile: File? = null,
+        deleteOnSuccess: Boolean = false,
         onDone: (Boolean, Long?) -> Unit = { _, _ -> },
     ) {
         val rec = _uiState.value.activeReceiver
@@ -461,6 +571,9 @@ class SnapLinkViewModel(application: Application) : AndroidViewModel(application
             mimeType = mimeType,
         )
         cancelFlags[transferId] = false
+        if (stagedFile != null) {
+            retryFiles[transferId] = Triple(stagedFile, filename, mimeType)
+        }
         _uiState.update { it.copy(transfers = listOf(item) + it.transfers) }
 
         viewModelScope.launch {
@@ -485,6 +598,10 @@ class SnapLinkViewModel(application: Application) : AndroidViewModel(application
                 }
             }.onSuccess { res ->
                 cancelFlags.remove(transferId)
+                retryFiles.remove(transferId)
+                if (deleteOnSuccess && stagedFile != null) {
+                    runCatching { stagedFile.delete() }
+                }
                 updateTransfer(transferId) {
                     it.copy(
                         status = TransferStatus.COMPLETED,
@@ -493,7 +610,8 @@ class SnapLinkViewModel(application: Application) : AndroidViewModel(application
                         title = res.savedFilename ?: filename,
                     )
                 }
-                showBanner("Sent $filename (${res.durationMs} ms)")
+                val clipNote = if (kind == "image" && res.clipboardStatus == "failed") " (saved; clipboard skipped)" else ""
+                showBanner("Sent $filename (${res.durationMs} ms)$clipNote")
                 refreshHistory()
                 onDone(true, res.durationMs)
             }.onFailure { exc ->
@@ -582,6 +700,21 @@ class SnapLinkViewModel(application: Application) : AndroidViewModel(application
                     totalBytes = offer.fileSize,
                     durationMs = 0L,
                 )
+                val wantAutoCopy = _uiState.value.preferences.autoCopyIncomingText || _uiState.value.preferences.clipboardSyncEnabled
+                var copiedNow = false
+                var pendingNow = false
+                if (wantAutoCopy) {
+                    if (isForeground) {
+                        copiedNow = tryCopyToAndroidClipboard(textBody, label = "SnapLink")
+                        if (!copiedNow) {
+                            pendingClipboardText = textBody to System.currentTimeMillis()
+                            pendingNow = true
+                        }
+                    } else {
+                        pendingClipboardText = textBody to System.currentTimeMillis()
+                        pendingNow = true
+                    }
+                }
                 _uiState.update { st ->
                     st.copy(
                         transfers = listOf(item) + st.transfers.filterNot { t -> t.id == tid },
@@ -590,11 +723,15 @@ class SnapLinkViewModel(application: Application) : AndroidViewModel(application
                             title = if (isUrl) "Link received" else "Text received",
                             text = textBody,
                             isUrl = isUrl,
+                            clipboardCopied = copiedNow,
+                            clipboardPending = pendingNow,
                         ),
+                        statusBanner = when {
+                            copiedNow -> if (isUrl) "Link received & copied to clipboard" else "Text received & copied to clipboard"
+                            pendingNow -> "Text received (clipboard copy pending)"
+                            else -> "Text received"
+                        },
                     )
-                }
-                if (_uiState.value.preferences.clipboardSyncEnabled) {
-                    copyToAndroidClipboard(textBody, label = "SnapLink")
                 }
                 runCatching { apiClient.ackOffer(rec, cred, offer.offerId, "acknowledged") }
                 refreshHistory()
@@ -680,11 +817,18 @@ class SnapLinkViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun tryCopyToAndroidClipboard(text: String, label: String = "SnapLink"): Boolean {
+        return runCatching {
+            val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText(label, text))
+            lastClipboardTextHash = text.hashCode()
+            true
+        }.getOrDefault(false)
+    }
+
     fun copyToAndroidClipboard(text: String, label: String = "SnapLink") {
-        val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText(label, text))
-        lastClipboardTextHash = text.hashCode()
-        showBanner("Copied to clipboard")
+        val ok = tryCopyToAndroidClipboard(text, label)
+        showBanner(if (ok) "Copied to clipboard" else "Unable to access clipboard right now")
     }
 
     fun readAndroidClipboardText(): String? {

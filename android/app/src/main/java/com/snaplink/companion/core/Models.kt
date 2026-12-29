@@ -144,6 +144,9 @@ data class ReceivedTextAlert(
     val title: String,
     val text: String,
     val isUrl: Boolean,
+    val clipboardCopied: Boolean = false,
+    val clipboardPending: Boolean = false,
+    val receivedAtMs: Long = System.currentTimeMillis(),
 )
 
 object DeviceNamePolicy {
@@ -174,6 +177,7 @@ data class HistoryEntry(
 data class AppPreferences(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val autoReconnect: Boolean = true,
+    val autoCopyIncomingText: Boolean = true,
     val clipboardSyncEnabled: Boolean = false,
     val preserveOriginalPhotos: Boolean = true,
     val autoReturnToCamera: Boolean = true,

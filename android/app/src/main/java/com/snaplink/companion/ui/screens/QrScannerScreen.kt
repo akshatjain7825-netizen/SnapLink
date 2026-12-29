@@ -3,6 +3,7 @@ package com.snaplink.companion.ui.screens
 import android.content.Intent
 import android.net.Uri
 import android.util.Size
+import androidx.activity.compose.BackHandler
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
@@ -80,6 +81,21 @@ fun QrScannerScreen(
     var deviceNameDraft by remember { mutableStateOf(DeviceNamePolicy.DEFAULT_NAME) }
     var scannedGeneral by remember { mutableStateOf<String?>(null) }
     var confirmUrl by remember { mutableStateOf<String?>(null) }
+
+    BackHandler {
+        when {
+            confirmUrl != null -> confirmUrl = null
+            pendingPairingQr != null -> {
+                pendingPairingQr = null
+                handled.set(false)
+            }
+            scannedGeneral != null -> {
+                scannedGeneral = null
+                handled.set(false)
+            }
+            else -> onClose()
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {

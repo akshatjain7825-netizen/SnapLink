@@ -509,14 +509,20 @@ object DocumentProcessor {
         pages: List<Pair<Bitmap, Float>>,
         pageSize: PdfPageSize,
         outputName: String = "SnapLink_Scan_${System.currentTimeMillis()}.pdf",
+        landscape: Boolean = false,
     ): File = withContext(Dispatchers.IO) {
         require(pages.isNotEmpty()) { "Add at least one page to create a PDF." }
+        val safeName = outputName.trim().ifEmpty { "SnapLink_Scan_${System.currentTimeMillis()}" }
+            .let { if (it.endsWith(".pdf", ignoreCase = true)) it else "$it.pdf" }
+            .replace(Regex("[^a-zA-Z0-9._ -]"), "_")
         val doc = PdfDocument()
         try {
             pages.forEachIndexed { idx, (rawBmp, rot) ->
                 val bmp = if (rot != 0f) rotateBitmap(rawBmp, rot) else rawBmp
-                val pageW = if (pageSize == PdfPageSize.FIT) bmp.width.coerceAtMost(1800) else pageSize.widthPt
-                val pageH = if (pageSize == PdfPageSize.FIT) bmp.height.coerceAtMost(2400) else pageSize.heightPt
+                val baseW = if (pageSize == PdfPageSize.FIT) bmp.width.coerceAtMost(1800) else pageSize.widthPt
+                val baseH = if (pageSize == PdfPageSize.FIT) bmp.height.coerceAtMost(2400) else pageSize.heightPt
+                val pageW = if (landscape && pageSize != PdfPageSize.FIT) maxOf(baseW, baseH) else baseW
+                val pageH = if (landscape && pageSize != PdfPageSize.FIT) minOf(baseW, baseH) else baseH
                 val info = PdfDocument.PageInfo.Builder(pageW, pageH, idx + 1).create()
                 val page = doc.startPage(info)
                 val canvas = page.canvas
@@ -529,7 +535,7 @@ object DocumentProcessor {
                 canvas.drawBitmap(bmp, null, RectF(left, top, left + drawW, top + drawH), Paint(Paint.FILTER_BITMAP_FLAG))
                 doc.finishPage(page)
             }
-            val outFile = File(context.cacheDir, outputName)
+            val outFile = File(context.cacheDir, safeName)
             FileOutputStream(outFile).use { doc.writeTo(it) }
             outFile
         } finally {
