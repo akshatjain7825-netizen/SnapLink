@@ -92,6 +92,10 @@ class PushClipboardRequest(BaseModel):
     event_id: str | None = Field(default=None, max_length=128)
 
 
+class RenameDeviceRequest(BaseModel):
+    device_name: str = Field(..., min_length=1, max_length=48)
+
+
 def _extract_raw_credential(request: Request) -> tuple[str | None, str]:
     auth_header = request.headers.get("authorization", "")
     if auth_header.lower().startswith("bearer "):
@@ -1411,5 +1415,25 @@ def create_v2_router(
                 status_code=exc.status_code,
                 content={"status": "error", "error_code": exc.code, "error_message": exc.message},
             )
+
+    @router.post("/device/rename")
+    async def rename_self_device(payload: RenameDeviceRequest, request: Request) -> JSONResponse:
+        device_id, _dev_name, err_resp = _authorize_write(request, pairing_coordinator, require_auth)
+        if err_resp is not None:
+            return err_resp
+        if device_store is None or not require_auth:
+            return JSONResponse(status_code=400, content={"status": "error", "error_message": "Device store unavailable."})
+        from windows.app.security.device_store import sanitize_device_name
+
+        cleaned = sanitize_device_name(payload.device_name)
+        ok = device_store.rename_device(device_id, cleaned)
+        if not ok:
+            return JSONResponse(status_code=404, content={"status": "error", "error_message": "Device not found."})
+        if on_offer_changed is not None:
+            try:
+                on_offer_changed()
+            except Exception:
+                pass
+        return JSONResponse(status_code=200, content={"status": "ok", "device_id": device_id, "device_name": cleaned})
 
     return router

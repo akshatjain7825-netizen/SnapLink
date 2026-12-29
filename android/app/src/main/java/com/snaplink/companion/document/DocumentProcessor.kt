@@ -26,8 +26,11 @@ import java.io.File
 import java.io.FileOutputStream
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 enum class ScanFilter(val label: String) {
     COLOR("Original"),
@@ -42,19 +45,143 @@ enum class PdfPageSize(val label: String, val widthPt: Int, val heightPt: Int) {
     FIT("Fit Image", 0, 0),
 }
 
+enum class CropAspect(val label: String, val ratio: Float?) {
+    FREE("Free", null),
+    SQUARE("1:1", 1f),
+    R_4_3("4:3", 4f / 3f),
+    R_3_4("3:4", 3f / 4f),
+    R_16_9("16:9", 16f / 9f),
+    R_9_16("9:16", 9f / 16f),
+}
+
 enum class AnnotationTool(val label: String) {
-    PEN("Draw"),
+    PEN("Pen"),
     HIGHLIGHT("Highlight"),
+    LINE("Line"),
+    ARROW("Arrow"),
     RECT("Box"),
-    BLUR("Blur"),
+    CIRCLE("Circle"),
     TEXT("Text"),
+    BLUR("Blur"),
+    PIXELATE("Pixelate"),
+    REDACT("Redact"),
+    ERASER("Eraser"),
+}
+
+data class ImageAdjustments(
+    val brightness: Float = 0f,     // -100..+100
+    val contrast: Float = 1f,       // 0.5..2.0
+    val saturation: Float = 1f,     // 0.0..2.0
+    val exposureEv: Float = 0f,     // -2..+2
+    val warmth: Float = 0f,         // -1..+1
+    val highlights: Float = 0f,     // -1..+1
+    val shadows: Float = 0f,        // -1..+1
+    val sharpness: Float = 0f,      // 0..1
+    val grayscale: Boolean = false,
+) {
+    fun isNeutral(): Boolean =
+        brightness == 0f && contrast == 1f && saturation == 1f &&
+            exposureEv == 0f && warmth == 0f && highlights == 0f &&
+            shadows == 0f && sharpness == 0f && !grayscale
+}
+
+data class NormalizedRect(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 1f,
+    val bottom: Float = 1f,
+)
+
+data class ImageTransform(
+    val rotationSteps90: Int = 0,   // multiples of 90 deg clockwise
+    val straightenDeg: Float = 0f,  // -45..+45
+    val flipHorizontal: Boolean = false,
+    val flipVertical: Boolean = false,
+    val cropNormalized: NormalizedRect = NormalizedRect(),
+) {
+    fun isIdentity(): Boolean =
+        (rotationSteps90 % 4 == 0) && straightenDeg == 0f &&
+            !flipHorizontal && !flipVertical &&
+            cropNormalized.left <= 0.001f && cropNormalized.top <= 0.001f &&
+            cropNormalized.right >= 0.999f && cropNormalized.bottom >= 0.999f
 }
 
 sealed interface AnnotationElement {
-    data class Stroke(val points: List<PointF>, val color: Int, val widthRatio: Float, val isHighlight: Boolean) : AnnotationElement
-    data class Box(val rect: RectF, val color: Int) : AnnotationElement
-    data class BlurRedaction(val rect: RectF) : AnnotationElement
-    data class Label(val text: String, val pos: PointF, val color: Int) : AnnotationElement
+    data class Stroke(
+        val points: List<PointF>,
+        val color: Int,
+        val widthRatio: Float,
+        val isHighlight: Boolean,
+    ) : AnnotationElement
+
+    data class Line(
+        val start: PointF,
+        val end: PointF,
+        val color: Int,
+        val widthRatio: Float,
+        val hasArrow: Boolean,
+    ) : AnnotationElement
+
+    data class Shape(
+        val rect: RectF,
+        val color: Int,
+        val widthRatio: Float,
+        val isCircle: Boolean,
+    ) : AnnotationElement
+
+    data class PrivacyMask(
+        val rect: RectF,
+        val mode: PrivacyMode,
+        val intensity: Float = 0.6f, // 0.2..1.0
+    ) : AnnotationElement
+
+    data class Label(
+        val text: String,
+        val pos: PointF,
+        val color: Int,
+        val sizeRatio: Float = 0.045f,
+    ) : AnnotationElement
+}
+
+enum class PrivacyMode { BLUR, PIXELATE, OPAQUE }
+
+data class FullEditState(
+    val adjustments: ImageAdjustments = ImageAdjustments(),
+    val transform: ImageTransform = ImageTransform(),
+    val annotations: List<AnnotationElement> = emptyList(),
+) {
+    fun hasEdits(): Boolean =
+        !adjustments.isNeutral() || !transform.isIdentity() || annotations.isNotEmpty()
+}
+
+object ExifOrientationHelper {
+    /**
+     * Build the exact transformation matrix for all 8 EXIF orientations,
+     * including horizontal/vertical flips and transposes (critical for front camera selfies).
+     */
+    fun matrixForOrientation(orientation: Int): Matrix {
+        val m = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> m.setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+                m.setRotate(180f)
+                m.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                m.setRotate(90f)
+                m.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> m.setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                m.setRotate(-90f)
+                m.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> m.setRotate(-90f)
+            else -> Unit
+        }
+        return m
+    }
 }
 
 object DocumentProcessor {
@@ -63,7 +190,7 @@ object DocumentProcessor {
     }
 
     /**
-     * Load a scaled bitmap honoring EXIF orientation (never modifies the original file).
+     * Decode a bitmap honoring all 8 EXIF orientations (never modifies the original file).
      */
     fun loadBitmap(context: Context, uri: Uri, maxDim: Int = 2048): Bitmap {
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -79,18 +206,20 @@ object DocumentProcessor {
             BitmapFactory.decodeStream(it, null, decodeOpts)
         } ?: error("Cannot decode image.")
 
-        val rotation = runCatching {
+        val orientation = runCatching {
             context.contentResolver.openInputStream(uri)?.use { inp ->
-                when (ExifInterface(inp).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
-                }
-            } ?: 0f
-        }.getOrDefault(0f)
+                ExifInterface(inp).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
-        return if (rotation != 0f) rotateBitmap(raw, rotation) else raw
+        if (orientation == ExifInterface.ORIENTATION_NORMAL || orientation == ExifInterface.ORIENTATION_UNDEFINED) {
+            return raw
+        }
+        val m = ExifOrientationHelper.matrixForOrientation(orientation)
+        return Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
     }
 
     fun rotateBitmap(src: Bitmap, degrees: Float): Bitmap {
@@ -98,9 +227,201 @@ object DocumentProcessor {
         return Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
     }
 
+    fun buildAdjustmentColorMatrix(adj: ImageAdjustments): ColorMatrix {
+        val cm = ColorMatrix()
+
+        // Exposure multiplier + brightness + shadows/highlights bias
+        val evScale = Math.pow(2.0, adj.exposureEv.toDouble()).toFloat()
+        val c = adj.contrast * evScale
+        val t = (1f - adj.contrast) * 128f + adj.brightness + (adj.shadows * 35f) - (adj.highlights * 20f)
+        val warmR = 1f + (adj.warmth * 0.14f)
+        val warmB = 1f - (adj.warmth * 0.14f)
+
+        cm.postConcat(
+            ColorMatrix(
+                floatArrayOf(
+                    c * warmR, 0f, 0f, 0f, t,
+                    0f, c, 0f, 0f, t,
+                    0f, 0f, c * warmB, 0f, t,
+                    0f, 0f, 0f, 1f, 0f,
+                ),
+            ),
+        )
+        if (adj.grayscale) {
+            cm.postConcat(ColorMatrix().apply { setSaturation(0f) })
+        } else if (adj.saturation != 1f) {
+            cm.postConcat(ColorMatrix().apply { setSaturation(adj.saturation) })
+        }
+        return cm
+    }
+
     /**
-     * Simple default 4-corner quad inset (top-left, top-right, bottom-right, bottom-left) in 0..1 space.
+     * Render non-destructive edits (transform, crop, color adjustments, flattened annotations &
+     * irreversible privacy masks) onto a fresh bitmap. Original file is never modified.
      */
+    suspend fun renderFullEdits(
+        src: Bitmap,
+        state: FullEditState,
+    ): Bitmap = withContext(Dispatchers.Default) {
+        var working = src
+        val tf = state.transform
+
+        // 1. Rotate / flip / straighten
+        val totalRot = ((tf.rotationSteps90 % 4) * 90f) + tf.straightenDeg
+        if (totalRot != 0f || tf.flipHorizontal || tf.flipVertical) {
+            val m = Matrix()
+            m.postScale(if (tf.flipHorizontal) -1f else 1f, if (tf.flipVertical) -1f else 1f)
+            m.postRotate(totalRot)
+            working = Bitmap.createBitmap(working, 0, 0, working.width, working.height, m, true)
+        }
+
+        // 2. Crop normalized rect
+        val cr = tf.cropNormalized
+        val cl = (cr.left * working.width).roundToInt().coerceIn(0, working.width - 1)
+        val ct = (cr.top * working.height).roundToInt().coerceIn(0, working.height - 1)
+        val crPx = (cr.right * working.width).roundToInt().coerceIn(cl + 1, working.width)
+        val cbPx = (cr.bottom * working.height).roundToInt().coerceIn(ct + 1, working.height)
+        if (cl > 0 || ct > 0 || crPx < working.width || cbPx < working.height) {
+            working = Bitmap.createBitmap(working, cl, ct, crPx - cl, cbPx - ct)
+        }
+
+        // 3. Apply color adjustments onto mutable ARGB output
+        val out = Bitmap.createBitmap(working.width, working.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        if (!state.adjustments.isNeutral()) {
+            paint.colorFilter = ColorMatrixColorFilter(buildAdjustmentColorMatrix(state.adjustments))
+        }
+        canvas.drawBitmap(working, 0f, 0f, paint)
+
+        // Subtle sharpness boost via unsharp overlay when requested
+        if (state.adjustments.sharpness > 0.05f) {
+            val sharpPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                alpha = (state.adjustments.sharpness * 70f).roundToInt().coerceIn(0, 70)
+                colorFilter = ColorMatrixColorFilter(
+                    ColorMatrix(
+                        floatArrayOf(
+                            1.3f, 0f, 0f, 0f, -20f,
+                            0f, 1.3f, 0f, 0f, -20f,
+                            0f, 0f, 1.3f, 0f, -20f,
+                            0f, 0f, 0f, 1f, 0f,
+                        ),
+                    ),
+                )
+            }
+            canvas.drawBitmap(working, 0f, 0f, sharpPaint)
+        }
+
+        // 4. Flatten annotations & irreversible privacy masks into the raster pixels
+        for (el in state.annotations) {
+            when (el) {
+                is AnnotationElement.PrivacyMask -> {
+                    val left = (el.rect.left * out.width).roundToInt().coerceIn(0, out.width - 1)
+                    val top = (el.rect.top * out.height).roundToInt().coerceIn(0, out.height - 1)
+                    val right = (el.rect.right * out.width).roundToInt().coerceIn(left + 1, out.width)
+                    val bottom = (el.rect.bottom * out.height).roundToInt().coerceIn(top + 1, out.height)
+                    val w = right - left
+                    val h = bottom - top
+                    when (el.mode) {
+                        PrivacyMode.OPAQUE -> {
+                            canvas.drawRect(
+                                Rect(left, top, right, bottom),
+                                Paint().apply { color = Color.BLACK; style = Paint.Style.FILL },
+                            )
+                        }
+                        PrivacyMode.PIXELATE, PrivacyMode.BLUR -> {
+                            val blockDiv = (10 + (el.intensity * 24f)).roundToInt().coerceIn(8, 40)
+                            val crop = Bitmap.createBitmap(out, left, top, w, h)
+                            val tiny = Bitmap.createScaledBitmap(
+                                crop,
+                                (w / blockDiv).coerceAtLeast(2),
+                                (h / blockDiv).coerceAtLeast(2),
+                                true,
+                            )
+                            val smooth = el.mode == PrivacyMode.BLUR
+                            val masked = Bitmap.createScaledBitmap(tiny, w, h, smooth)
+                            canvas.drawBitmap(
+                                masked,
+                                null,
+                                Rect(left, top, right, bottom),
+                                Paint().apply { isFilterBitmap = smooth },
+                            )
+                        }
+                    }
+                }
+                is AnnotationElement.Stroke -> if (el.points.size >= 2) {
+                    val path = Path().apply {
+                        moveTo(el.points[0].x * out.width, el.points[0].y * out.height)
+                        for (i in 1 until el.points.size) {
+                            lineTo(el.points[i].x * out.width, el.points[i].y * out.height)
+                        }
+                    }
+                    canvas.drawPath(
+                        path,
+                        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = el.color
+                            alpha = if (el.isHighlight) 105 else 255
+                            style = Paint.Style.STROKE
+                            strokeCap = Paint.Cap.ROUND
+                            strokeJoin = Paint.Join.ROUND
+                            strokeWidth = (el.widthRatio * out.width).coerceAtLeast(4f)
+                        },
+                    )
+                }
+                is AnnotationElement.Line -> {
+                    val sx = el.start.x * out.width
+                    val sy = el.start.y * out.height
+                    val ex = el.end.x * out.width
+                    val ey = el.end.y * out.height
+                    val sw = (el.widthRatio * out.width).coerceAtLeast(4f)
+                    val lp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = el.color
+                        style = Paint.Style.STROKE
+                        strokeCap = Paint.Cap.ROUND
+                        strokeWidth = sw
+                    }
+                    canvas.drawLine(sx, sy, ex, ey, lp)
+                    if (el.hasArrow) {
+                        val angle = atan2((ey - sy).toDouble(), (ex - sx).toDouble())
+                        val headLen = (sw * 4.2f).coerceAtLeast(22f)
+                        val a1 = angle - Math.toRadians(28.0)
+                        val a2 = angle + Math.toRadians(28.0)
+                        canvas.drawLine(ex, ey, (ex - headLen * cos(a1)).toFloat(), (ey - headLen * sin(a1)).toFloat(), lp)
+                        canvas.drawLine(ex, ey, (ex - headLen * cos(a2)).toFloat(), (ey - headLen * sin(a2)).toFloat(), lp)
+                    }
+                }
+                is AnnotationElement.Shape -> {
+                    val r = RectF(
+                        el.rect.left * out.width,
+                        el.rect.top * out.height,
+                        el.rect.right * out.width,
+                        el.rect.bottom * out.height,
+                    )
+                    val sp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = el.color
+                        style = Paint.Style.STROKE
+                        strokeWidth = (el.widthRatio * out.width).coerceAtLeast(4f)
+                    }
+                    if (el.isCircle) canvas.drawOval(r, sp) else canvas.drawRect(r, sp)
+                }
+                is AnnotationElement.Label -> {
+                    canvas.drawText(
+                        el.text,
+                        el.pos.x * out.width,
+                        el.pos.y * out.height,
+                        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = el.color
+                            textSize = (el.sizeRatio * out.width).coerceAtLeast(24f)
+                            isFakeBoldText = true
+                            setShadowLayer(4f, 0f, 2f, Color.BLACK)
+                        },
+                    )
+                }
+            }
+        }
+        out
+    }
+
     fun defaultDocumentCorners(): List<PointF> = listOf(
         PointF(0.08f, 0.08f),
         PointF(0.92f, 0.08f),
@@ -108,9 +429,6 @@ object DocumentProcessor {
         PointF(0.08f, 0.92f),
     )
 
-    /**
-     * Perspective warp + scan filter applied locally using Android Matrix.setPolyToPoly.
-     */
     suspend fun perspectiveWarpAndFilter(
         src: Bitmap,
         normalizedCorners: List<PointF>,
@@ -138,8 +456,7 @@ object DocumentProcessor {
             outW.toFloat(), outH.toFloat(),
             0f, outH.toFloat(),
         )
-        val matrix = Matrix()
-        matrix.setPolyToPoly(srcArr, 0, dstArr, 0, 4)
+        val matrix = Matrix().apply { setPolyToPoly(srcArr, 0, dstArr, 0, 4) }
 
         val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
@@ -176,9 +493,6 @@ object DocumentProcessor {
         if (rotationDegrees != 0f) rotateBitmap(out, rotationDegrees) else out
     }
 
-    /**
-     * Offline on-device English OCR powered by bundled ML Kit Text Recognition (no internet required).
-     */
     suspend fun recognizeTextOffline(bitmap: Bitmap): String = suspendCancellableCoroutine { cont ->
         val image = InputImage.fromBitmap(bitmap, 0)
         textRecognizer.process(image)
@@ -190,9 +504,6 @@ object DocumentProcessor {
             }
     }
 
-    /**
-     * Generate a multi-page PDF locally using Android's PdfDocument (no cloud APIs).
-     */
     suspend fun buildPdf(
         context: Context,
         pages: List<Pair<Bitmap, Float>>,
@@ -226,77 +537,7 @@ object DocumentProcessor {
         }
     }
 
-    /**
-     * Flatten annotations & irreversible pixelation redactions onto a copy of the original bitmap.
-     */
-    suspend fun renderFlattenedAnnotations(
-        src: Bitmap,
-        elements: List<AnnotationElement>,
-    ): Bitmap = withContext(Dispatchers.Default) {
-        val out = src.copy(Bitmap.Config.ARGB_8888, true)
-        val canvas = Canvas(out)
-
-        for (el in elements) {
-            when (el) {
-                is AnnotationElement.BlurRedaction -> {
-                    val left = (el.rect.left * out.width).roundToInt().coerceIn(0, out.width - 1)
-                    val top = (el.rect.top * out.height).roundToInt().coerceIn(0, out.height - 1)
-                    val right = (el.rect.right * out.width).roundToInt().coerceIn(left + 1, out.width)
-                    val bottom = (el.rect.bottom * out.height).roundToInt().coerceIn(top + 1, out.height)
-                    val w = right - left
-                    val h = bottom - top
-                    val crop = Bitmap.createBitmap(out, left, top, w, h)
-                    val tiny = Bitmap.createScaledBitmap(crop, (w / 18).coerceAtLeast(3), (h / 18).coerceAtLeast(3), true)
-                    val pixelated = Bitmap.createScaledBitmap(tiny, w, h, false)
-                    canvas.drawBitmap(pixelated, null, Rect(left, top, right, bottom), Paint().apply { isFilterBitmap = false })
-                }
-                is AnnotationElement.Stroke -> {
-                    if (el.points.size < 2) continue
-                    val path = Path().apply {
-                        moveTo(el.points[0].x * out.width, el.points[0].y * out.height)
-                        for (i in 1 until el.points.size) {
-                            lineTo(el.points[i].x * out.width, el.points[i].y * out.height)
-                        }
-                    }
-                    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = el.color
-                        alpha = if (el.isHighlight) 105 else 255
-                        style = Paint.Style.STROKE
-                        strokeCap = Paint.Cap.ROUND
-                        strokeJoin = Paint.Join.ROUND
-                        strokeWidth = (el.widthRatio * out.width).coerceAtLeast(4f)
-                    }
-                    canvas.drawPath(path, paint)
-                }
-                is AnnotationElement.Box -> {
-                    val r = RectF(
-                        el.rect.left * out.width,
-                        el.rect.top * out.height,
-                        el.rect.right * out.width,
-                        el.rect.bottom * out.height,
-                    )
-                    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = el.color
-                        style = Paint.Style.STROKE
-                        strokeWidth = (out.width * 0.008f).coerceAtLeast(4f)
-                    }
-                    canvas.drawRect(r, paint)
-                }
-                is AnnotationElement.Label -> {
-                    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = el.color
-                        textSize = (out.width * 0.045f).coerceAtLeast(24f)
-                        isFakeBoldText = true
-                        setShadowLayer(4f, 0f, 2f, Color.BLACK)
-                    }
-                    canvas.drawText(el.text, el.pos.x * out.width, el.pos.y * out.height, paint)
-                }
-            }
-        }
-        out
-    }
-
-    fun saveBitmapJpeg(context: Context, bmp: Bitmap, prefix: String, quality: Int = 94): File {
+    fun saveBitmapJpeg(context: Context, bmp: Bitmap, prefix: String, quality: Int = 95): File {
         val file = File(context.cacheDir, "${prefix}_${System.currentTimeMillis()}.jpg")
         FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.JPEG, quality, it) }
         return file

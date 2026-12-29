@@ -51,9 +51,9 @@ import com.snaplink.companion.ui.screens.CameraCaptureScreen
 import com.snaplink.companion.ui.screens.DocumentScannerScreen
 import com.snaplink.companion.ui.screens.HistoryScreen
 import com.snaplink.companion.ui.screens.HomeScreen
-import com.snaplink.companion.ui.screens.ImageAnnotatorScreen
 import com.snaplink.companion.ui.screens.OfflineOcrDialog
 import com.snaplink.companion.ui.screens.PdfCreatorScreen
+import com.snaplink.companion.ui.screens.PhotoEditorScreen
 import com.snaplink.companion.ui.screens.QrScannerScreen
 import com.snaplink.companion.ui.screens.SettingsScreen
 import com.snaplink.companion.ui.screens.ToolsScreen
@@ -240,8 +240,15 @@ private fun SnapLinkRoot(viewModel: SnapLinkViewModel) {
                                 onPickFiles = { filePicker.launch(arrayOf("*/*")) },
                                 onSendText = { txt, copyClip -> viewModel.sendTextOrLink(txt, copyToClipboard = copyClip) },
                                 onReadClipboard = { viewModel.readAndroidClipboardText() },
+                                onCopyReceivedText = { txt ->
+                                    viewModel.copyToAndroidClipboard(txt)
+                                    viewModel.dismissReceivedTextAlert()
+                                },
+                                onDismissReceivedText = { viewModel.dismissReceivedTextAlert() },
                                 onAcceptOffer = { viewModel.acceptInboxOffer(it) },
                                 onDeclineOffer = { viewModel.declineInboxOffer(it) },
+                                onAcceptAllOffers = { viewModel.acceptAllFileOffers() },
+                                onDeclineAllOffers = { viewModel.declineAllFileOffers() },
                                 onViewAllTransfers = { activeTab = SnapTab.TRANSFERS },
                             )
                             SnapTab.TRANSFERS -> TransfersScreen(
@@ -269,6 +276,7 @@ private fun SnapLinkRoot(viewModel: SnapLinkViewModel) {
                                 state = state,
                                 onPairNew = { requireCameraThen { overlay = ActiveOverlay.QrScanner(pairingOnly = true) } },
                                 onSelectDevice = { viewModel.selectReceiver(it) },
+                                onRenameDevice = { id, newName -> viewModel.renameReceiverDevice(id, newName) },
                                 onForgetDevice = { viewModel.forgetReceiver(it) },
                                 onUpdatePrefs = { viewModel.updatePreferences(it) },
                                 onPushClipboard = { viewModel.pushCurrentClipboardToLaptop() },
@@ -286,8 +294,8 @@ private fun SnapLinkRoot(viewModel: SnapLinkViewModel) {
                     pairingOnly = cur.pairingOnly,
                     isPairing = state.isPairing,
                     pairingError = state.pairingError,
-                    onPairingQrScanned = { raw ->
-                        viewModel.pairFromScannedQr(raw) {
+                    onPairingQrScanned = { raw, chosenName ->
+                        viewModel.pairFromScannedQr(raw, chosenName) {
                             overlay = ActiveOverlay.None
                             activeTab = SnapTab.HOME
                         }
@@ -300,8 +308,13 @@ private fun SnapLinkRoot(viewModel: SnapLinkViewModel) {
                     },
                 )
                 ActiveOverlay.Camera -> CameraCaptureScreen(
+                    connectionStatus = state.connectionStatus,
                     autoReturnToCamera = state.preferences.autoReturnToCamera,
-                    onSendOriginal = { file, edited, cb ->
+                    onOpenGallery = {
+                        overlay = ActiveOverlay.None
+                        galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    onSendPhotoFile = { file, edited, cb ->
                         viewModel.sendLocalFile(file, "image/jpeg", kind = "image", edited = edited, onDone = cb)
                     },
                     onClose = { overlay = ActiveOverlay.None },
@@ -334,9 +347,13 @@ private fun SnapLinkRoot(viewModel: SnapLinkViewModel) {
                     },
                     onClose = { overlay = ActiveOverlay.None },
                 )
-                is ActiveOverlay.Annotator -> ImageAnnotatorScreen(
+                is ActiveOverlay.Annotator -> PhotoEditorScreen(
                     sourceUri = cur.uri,
-                    onSendFlattened = { file -> viewModel.sendLocalFile(file, "image/jpeg", kind = "image", edited = true) },
+                    allowRetake = false,
+                    sendLabel = "Send Edited",
+                    onSendFile = { file, edited, cb ->
+                        viewModel.sendLocalFile(file, "image/jpeg", kind = "image", edited = edited, onDone = cb)
+                    },
                     onClose = { overlay = ActiveOverlay.None },
                 )
             }

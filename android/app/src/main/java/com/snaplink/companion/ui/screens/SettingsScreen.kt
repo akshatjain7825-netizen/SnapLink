@@ -15,10 +15,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Laptop
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -42,6 +44,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.snaplink.companion.BuildConfig
 import com.snaplink.companion.core.AppPreferences
+import com.snaplink.companion.core.DeviceNamePolicy
+import com.snaplink.companion.core.PairedReceiver
 import com.snaplink.companion.core.ThemeMode
 import com.snaplink.companion.ui.SnapLinkUiState
 import com.snaplink.companion.ui.theme.SnapAccent
@@ -52,12 +56,15 @@ fun SettingsScreen(
     state: SnapLinkUiState,
     onPairNew: () -> Unit,
     onSelectDevice: (String) -> Unit,
+    onRenameDevice: (String, String) -> Unit,
     onForgetDevice: (String) -> Unit,
     onUpdatePrefs: ((AppPreferences) -> AppPreferences) -> Unit,
     onPushClipboard: () -> Unit,
     onManualHostApply: (String) -> Unit,
 ) {
     var showAdvanced by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<PairedReceiver?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
     var manualUrl by remember(state.activeReceiver?.baseUrl) { mutableStateOf(state.activeReceiver?.baseUrl.orEmpty()) }
 
     LazyColumn(
@@ -99,6 +106,12 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                            }
+                            IconButton(onClick = {
+                                renameTarget = rec
+                                renameDraft = rec.deviceName
+                            }) {
+                                Icon(Icons.Rounded.Edit, contentDescription = "Rename device")
                             }
                             IconButton(onClick = { onForgetDevice(rec.id) }) {
                                 Icon(Icons.Rounded.DeleteOutline, contentDescription = "Forget", tint = SnapDanger)
@@ -237,6 +250,31 @@ fun SettingsScreen(
         }
 
         item { Spacer(Modifier.height(16.dp)) }
+    }
+
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename This Device") },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { if (it.length <= DeviceNamePolicy.MAX_LENGTH) renameDraft = it },
+                    label = { Text("Friendly name for ${target.serverName}") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onRenameDevice(target.id, DeviceNamePolicy.normalize(renameDraft))
+                    renameTarget = null
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+            },
+        )
     }
 }
 

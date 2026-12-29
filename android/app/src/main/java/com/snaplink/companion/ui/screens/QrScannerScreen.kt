@@ -34,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,12 +48,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
+import com.snaplink.companion.core.DeviceNamePolicy
 import com.snaplink.companion.core.QrPairingPayload
 import com.snaplink.companion.ui.theme.SnapAccent
 import java.util.concurrent.Executors
@@ -63,7 +65,7 @@ fun QrScannerScreen(
     pairingOnly: Boolean,
     isPairing: Boolean,
     pairingError: String?,
-    onPairingQrScanned: (String) -> Unit,
+    onPairingQrScanned: (String, String) -> Unit,
     onCopyCode: (String) -> Unit,
     onSendCodeToLaptop: (String) -> Unit,
     onClose: () -> Unit,
@@ -74,6 +76,8 @@ fun QrScannerScreen(
     val scanner = remember { BarcodeScanning.getClient() }
     val executor = remember { Executors.newSingleThreadExecutor() }
 
+    var pendingPairingQr by remember { mutableStateOf<Pair<String, QrPairingPayload>?>(null) }
+    var deviceNameDraft by remember { mutableStateOf(DeviceNamePolicy.DEFAULT_NAME) }
     var scannedGeneral by remember { mutableStateOf<String?>(null) }
     var confirmUrl by remember { mutableStateOf<String?>(null) }
 
@@ -110,8 +114,11 @@ fun QrScannerScreen(
                                         val raw = codes.firstOrNull { !it.rawValue.isNullOrBlank() }?.rawValue
                                         if (raw != null && handled.compareAndSet(false, true)) {
                                             val pairPayload = QrPairingPayload.parse(raw)
-                                            if (pairPayload != null || pairingOnly) {
-                                                onPairingQrScanned(raw)
+                                            if (pairPayload != null) {
+                                                deviceNameDraft = DeviceNamePolicy.DEFAULT_NAME
+                                                pendingPairingQr = raw to pairPayload
+                                            } else if (pairingOnly) {
+                                                onPairingQrScanned(raw, DeviceNamePolicy.DEFAULT_NAME)
                                             } else {
                                                 scannedGeneral = raw
                                             }
@@ -189,6 +196,50 @@ fun QrScannerScreen(
                 }
             }
         }
+    }
+
+    pendingPairingQr?.let { (rawQr, payload) ->
+        AlertDialog(
+            onDismissRequest = {
+                pendingPairingQr = null
+                handled.set(false)
+            },
+            title = { Text("Name This Device") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Pairing with ${payload.serverName}. Choose the friendly name shown on your laptop:",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = deviceNameDraft,
+                        onValueChange = { if (it.length <= DeviceNamePolicy.MAX_LENGTH) deviceNameDraft = it },
+                        label = { Text("Device name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isPairing,
+                    onClick = {
+                        val chosen = DeviceNamePolicy.normalize(deviceNameDraft)
+                        pendingPairingQr = null
+                        onPairingQrScanned(rawQr, chosen)
+                    },
+                ) { Text("Continue") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isPairing,
+                    onClick = {
+                        pendingPairingQr = null
+                        handled.set(false)
+                    },
+                ) { Text("Cancel") }
+            },
+        )
     }
 
     scannedGeneral?.let { code ->

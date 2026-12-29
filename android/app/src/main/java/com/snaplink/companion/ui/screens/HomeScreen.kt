@@ -81,8 +81,12 @@ fun HomeScreen(
     onPickFiles: () -> Unit,
     onSendText: (String, Boolean) -> Unit,
     onReadClipboard: () -> String?,
+    onCopyReceivedText: (String) -> Unit,
+    onDismissReceivedText: () -> Unit,
     onAcceptOffer: (InboxOffer) -> Unit,
     onDeclineOffer: (InboxOffer) -> Unit,
+    onAcceptAllOffers: () -> Unit,
+    onDeclineAllOffers: () -> Unit,
     onViewAllTransfers: () -> Unit,
 ) {
     var showTextDialog by remember { mutableStateOf(false) }
@@ -141,10 +145,48 @@ fun HomeScreen(
             )
         }
 
-        // Incoming offers banner (if laptop pushed files)
+        // Automatically received plain-text / link banner (never auto-opens URLs)
+        state.receivedTextAlert?.let { alert ->
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+                    border = BorderStroke(1.dp, SnapAccent.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(alert.title, style = MaterialTheme.typography.labelLarge, color = SnapAccent)
+                        Spacer(Modifier.height(4.dp))
+                        Text(alert.text, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                            TextButton(onClick = onDismissReceivedText) { Text("Dismiss") }
+                            FilledTonalButton(onClick = { onCopyReceivedText(alert.text) }) { Text("Copy") }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Incoming file offers banner (explicit acceptance preserved; consolidated batch actions)
         if (state.inboxOffers.isNotEmpty()) {
             item {
-                Text("Incoming from laptop", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (state.inboxOffers.size > 1) "Incoming Files (${state.inboxOffers.size})" else "Incoming from laptop",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    if (state.inboxOffers.size > 1) {
+                        Row {
+                            TextButton(onClick = onDeclineAllOffers) { Text("Skip All") }
+                            TextButton(onClick = onAcceptAllOffers) { Text("Save All") }
+                        }
+                    }
+                }
             }
             items(state.inboxOffers, key = { it.offerId }) { offer ->
                 IncomingOfferCard(

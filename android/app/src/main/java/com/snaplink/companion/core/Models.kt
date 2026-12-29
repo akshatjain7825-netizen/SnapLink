@@ -135,7 +135,27 @@ data class InboxOffer(
     val sha256: String?,
     val createdAt: String,
     val status: String,
+    val textContent: String? = null,
+    val transferId: String = "",
 )
+
+data class ReceivedTextAlert(
+    val offerId: String,
+    val title: String,
+    val text: String,
+    val isUrl: Boolean,
+)
+
+object DeviceNamePolicy {
+    const val DEFAULT_NAME = "User"
+    const val MAX_LENGTH = 48
+
+    fun normalize(raw: String?): String {
+        val cleaned = raw?.trim()?.replace(Regex("\\s+"), " ").orEmpty()
+        if (cleaned.isEmpty()) return DEFAULT_NAME
+        return cleaned.take(MAX_LENGTH).trim().ifEmpty { DEFAULT_NAME }
+    }
+}
 
 data class HistoryEntry(
     val transferId: String,

@@ -394,20 +394,22 @@ class SnapLinkApiClient {
             obj
         }
 
-        if (initResp.optString("status") == "completed" || initResp.optBoolean("deduplicated", false)) {
+        if (initResp.optString("status") == "completed" || initResp.optBoolean("already_completed", false)) {
+            val txObj = initResp.optJSONObject("transfer") ?: initResp
             onProgress(totalBytes, totalBytes)
             return@withContext UploadResult(
-                transferId = transferId,
-                status = "success",
-                savedFilename = initResp.optString("saved_filename", filename),
+                transferId = txObj.optString("transfer_id", transferId),
+                status = txObj.optString("status", "success"),
+                savedFilename = txObj.optString("saved_filename", filename),
                 durationMs = System.currentTimeMillis() - startMs,
-                clipboardStatus = initResp.optString("clipboard_status"),
+                clipboardStatus = txObj.optString("clipboard_status"),
             )
         }
 
-        val sessionId = initResp.getString("session_id")
-        val chunkSize = initResp.optInt("chunk_size", DEFAULT_CHUNK_BYTES).coerceIn(64 * 1024, 4 * 1024 * 1024)
-        var offset = initResp.optLong("acknowledged_offset", 0L)
+        val sessObj = initResp.optJSONObject("session") ?: initResp
+        val sessionId = sessObj.getString("session_id")
+        val chunkSize = sessObj.optInt("chunk_size", DEFAULT_CHUNK_BYTES).coerceIn(64 * 1024, 4 * 1024 * 1024)
+        var offset = sessObj.optLong("acknowledged_offset", 0L)
         onProgress(offset, totalBytes)
 
         while (offset < totalBytes) {
@@ -450,7 +452,7 @@ class SnapLinkApiClient {
                         "${receiver.baseUrl}/api/v2/uploads/sessions/$sessionId/chunks",
                         credential,
                     )
-                        .header("X-Upload-Offset", offset.toString())
+                        .header("X-Chunk-Offset", offset.toString())
                         .header("X-Chunk-SHA256", chunkSha)
                         .put(slice.toRequestBody(OCTET_TYPE))
                         .build()
@@ -573,13 +575,15 @@ class SnapLinkApiClient {
                         add(
                             InboxOffer(
                                 offerId = o.getString("offer_id"),
-                                filename = o.optString("filename", "file"),
+                                filename = o.optString("title").ifBlank { o.optString("filename", "file") },
                                 kind = o.optString("kind", "file"),
                                 mimeType = o.optString("mime_type", "application/octet-stream"),
                                 fileSize = o.optLong("file_size", 0L),
                                 sha256 = o.optString("sha256").takeIf { it.isNotBlank() },
                                 createdAt = o.optString("created_at", ""),
                                 status = o.optString("status", "pending"),
+                                textContent = o.optString("text_content").takeIf { !o.isNull("text_content") && it.isNotEmpty() },
+                                transferId = o.optString("transfer_id", ""),
                             ),
                         )
                     }
@@ -652,14 +656,16 @@ class SnapLinkApiClient {
                             transferId = o.optString("transfer_id", ""),
                             direction = o.optString("direction", "inbound"),
                             kind = o.optString("kind", "file"),
-                            filename = o.optString("original_filename").ifBlank { o.optString("saved_filename", "Item") },
+                            filename = o.optString("title").ifBlank {
+                                o.optString("original_filename").ifBlank { o.optString("saved_filename", "Item") }
+                            },
                             mimeType = o.optString("mime_type", ""),
                             fileSize = o.optLong("file_size", 0L),
                             status = o.optString("status", ""),
                             createdAt = o.optString("created_at", ""),
                             durationMs = o.optDouble("total_ms", 0.0),
-                            textPreview = o.optString("text_content").takeIf { it.isNotBlank() },
-                            savedPath = o.optString("saved_path").takeIf { it.isNotBlank() },
+                            textPreview = o.optString("text_content").takeIf { !o.isNull("text_content") && it.isNotBlank() },
+                            savedPath = o.optString("storage_relpath").takeIf { !o.isNull("storage_relpath") && it.isNotBlank() },
                         ),
                     )
                 }
@@ -696,6 +702,14 @@ class SnapLinkApiClient {
             client.newCall(req).execute().use { it.isSuccessful }
         }
 
+    suspend fun renameSelf(receiver: PairedReceiver, credential: String, newName: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val client = getPinnedClient(receiver)
+            val body = JSONObject().put("device_name", newName).toString().toRequestBody(JSON_TYPE)
+            val req = baseRequestBuilder("${receiver.baseUrl}/api/v2/device/rename", credential).post(body).build()
+            runCatching { client.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
+        }
+
     private fun streamingUriBody(
         resolver: ContentResolver,
         uri: Uri,
@@ -707,6 +721,7 @@ class SnapLinkApiClient {
         return object : RequestBody() {
             override fun contentType() = mediaType
             override fun contentLength(): Long = if (totalBytes > 0) totalBytes else -1L
+            override fun isOneShot(): Boolean = false
             override fun writeTo(sink: BufferedSink) {
                 resolver.openInputStream(uri)?.source()?.use { src ->
                     val buffer = okio.Buffer()

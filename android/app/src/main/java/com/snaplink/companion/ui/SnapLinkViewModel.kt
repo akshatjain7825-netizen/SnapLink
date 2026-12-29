@@ -13,12 +13,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.snaplink.companion.core.AppPreferences
 import com.snaplink.companion.core.ConnectionStatus
+import com.snaplink.companion.core.DeviceNamePolicy
 import com.snaplink.companion.core.DiagnosticsSnapshot
 import com.snaplink.companion.core.DiscoveredReceiver
 import com.snaplink.companion.core.HistoryEntry
 import com.snaplink.companion.core.InboxOffer
 import com.snaplink.companion.core.PairedReceiver
 import com.snaplink.companion.core.QrPairingPayload
+import com.snaplink.companion.core.ReceivedTextAlert
 import com.snaplink.companion.core.ThemeMode
 import com.snaplink.companion.core.TransferDirection
 import com.snaplink.companion.core.TransferItem
@@ -55,6 +57,7 @@ data class SnapLinkUiState(
     val isPairing: Boolean = false,
     val pairingError: String? = null,
     val lastClipboardEventId: String? = null,
+    val receivedTextAlert: ReceivedTextAlert? = null,
     val statusBanner: String? = null,
     val diagnostics: DiagnosticsSnapshot = DiagnosticsSnapshot(),
 )
@@ -64,6 +67,7 @@ class SnapLinkViewModel(application: Application) : AndroidViewModel(application
     private val secureStore = SecureStore(appContext)
     val apiClient = SnapLinkApiClient()
     private val cancelFlags = ConcurrentHashMap<String, Boolean>()
+    private val autoAcceptedTextIds = ConcurrentHashMap.newKeySet<String>()
     private var clipboardSyncJob: Job? = null
     private var lastClipboardTextHash: Int? = null
     private var inboxRefreshJob: Job? = null
@@ -165,7 +169,12 @@ class SnapLinkViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(statusBanner = message) }
     }
 
+    fun dismissReceivedTextAlert() {
+        _uiState.update { it.copy(receivedTextAlert = null) }
+    }
+
     fun pairFromScannedQr(rawQr: String, deviceName: String? = null, onSuccess: () -> Unit = {}) {
+        if (_uiState.value.isPairing) return
         val parsed = QrPairingPayload.parse(rawQr)
         if (parsed == null) {
             _uiState.update {
@@ -176,8 +185,7 @@ class SnapLinkViewModel(application: Application) : AndroidViewModel(application
             }
             return
         }
-        val cleanName = deviceName?.trim()?.takeIf { it.isNotEmpty() }
-            ?: "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android Phone" }
+        val cleanName = DeviceNamePolicy.normalize(deviceName)
 
         viewModelScope.launch {
             _uiState.update {
@@ -240,6 +248,24 @@ class SnapLinkViewModel(application: Application) : AndroidViewModel(application
             )
         }
         verifyActiveConnection()
+    }
+
+    fun renameReceiverDevice(receiverId: String, newRawName: String) {
+        val target = _uiState.value.pairedReceivers.firstOrNull { it.id == receiverId } ?: return
+        val cleanName = DeviceNamePolicy.normalize(newRawName)
+        val updated = target.copy(deviceName = cleanName)
+        secureStore.upsertReceiver(updated)
+        _uiState.update {
+            it.copy(
+                pairedReceivers = secureStore.listReceivers(),
+                activeReceiver = if (it.activeReceiver?.id == receiverId) updated else it.activeReceiver,
+                statusBanner = "Device renamed to '$cleanName'",
+            )
+        }
+        val cred = secureStore.loadCredential(receiverId) ?: return
+        viewModelScope.launch {
+            apiClient.renameSelf(updated, cred, cleanName)
+        }
     }
 
     fun forgetReceiver(receiverId: String) {
@@ -526,9 +552,64 @@ class SnapLinkViewModel(application: Application) : AndroidViewModel(application
         val rec = _uiState.value.activeReceiver ?: return
         val cred = secureStore.loadCredential(rec.id) ?: return
         viewModelScope.launch {
-            val offers = runCatching { apiClient.listInboxOffers(rec, cred) }.getOrDefault(emptyList())
-            _uiState.update { it.copy(inboxOffers = offers.filter { o -> o.status == "pending" }) }
+            val pending = runCatching { apiClient.listInboxOffers(rec, cred) }
+                .getOrDefault(emptyList())
+                .filter { it.status == "pending" }
+
+            // Automatically accept authenticated plain-text/link offers (max 256 KiB),
+            // while preserving explicit acceptance for all files/images/videos/audio/PDFs.
+            val textOffers = pending.filter {
+                (it.kind == "text" || it.kind == "url") &&
+                    it.fileSize in 0..(256L * 1024L) &&
+                    !it.textContent.isNullOrEmpty()
+            }
+            val fileOffers = pending.filterNot { it.kind == "text" || it.kind == "url" }
+            _uiState.update { it.copy(inboxOffers = fileOffers) }
+
+            for (offer in textOffers) {
+                if (!autoAcceptedTextIds.add(offer.offerId)) continue
+                val textBody = offer.textContent ?: continue
+                val isUrl = offer.kind == "url" || textBody.startsWith("http://") || textBody.startsWith("https://")
+                val tid = "in-txt-${offer.offerId}"
+                val item = TransferItem(
+                    id = tid,
+                    title = textBody.take(64),
+                    kind = if (isUrl) "url" else "text",
+                    direction = TransferDirection.INCOMING,
+                    status = TransferStatus.COMPLETED,
+                    progress = 1f,
+                    bytesTransferred = offer.fileSize,
+                    totalBytes = offer.fileSize,
+                    durationMs = 0L,
+                )
+                _uiState.update { st ->
+                    st.copy(
+                        transfers = listOf(item) + st.transfers.filterNot { t -> t.id == tid },
+                        receivedTextAlert = ReceivedTextAlert(
+                            offerId = offer.offerId,
+                            title = if (isUrl) "Link received" else "Text received",
+                            text = textBody,
+                            isUrl = isUrl,
+                        ),
+                    )
+                }
+                if (_uiState.value.preferences.clipboardSyncEnabled) {
+                    copyToAndroidClipboard(textBody, label = "SnapLink")
+                }
+                runCatching { apiClient.ackOffer(rec, cred, offer.offerId, "acknowledged") }
+                refreshHistory()
+            }
         }
+    }
+
+    fun acceptAllFileOffers() {
+        val snapshot = _uiState.value.inboxOffers.toList()
+        snapshot.forEach { acceptInboxOffer(it) }
+    }
+
+    fun declineAllFileOffers() {
+        val snapshot = _uiState.value.inboxOffers.toList()
+        snapshot.forEach { declineInboxOffer(it) }
     }
 
     fun acceptInboxOffer(offer: InboxOffer) {
